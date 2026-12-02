@@ -7,7 +7,9 @@
  *   - `planFileResponse`: status + headers for a GET or HEAD, honouring a
  *     single `Range` request (206 / 416 / plain 200) so a `<video>` can seek;
  *   - `streamBytes`: the body, from a file handle the caller already opened;
- *   - `listDir`, `recentMedia`: what the page offers for quick playback.
+ *   - `listDir`, `recentMedia`: what the page offers for quick playback;
+ *   - `paneKindOf` / `previewTypeOf`: text-like files (logs, JSON, YAML,
+ *     source code) the page shows as plain text.
  *
  * Nothing here decides *whether* a file may be read: callers resolve the path
  * through `paths.js` (roots, deny list, realpath) and open it with `O_NOFOLLOW`
@@ -65,6 +67,19 @@ export const SECURITY_HEADERS = {
 /** CSP for a served file: nothing may run, media and images from this origin only. */
 export const FILE_CSP = "default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'; sandbox"
 
+/**
+ * Text-like files the page's preview pane shows as plain text. They are served
+ * to the page as `text/plain` (never as HTML or script), with `nosniff` and the
+ * sandbox CSP, so an `.html` or `.js` file is only ever read, never run.
+ */
+export const TEXT_PREVIEW_EXTS = new Set([
+  '.txt', '.log', '.md', '.csv', '.tsv', '.json', '.jsonl', '.ndjson', '.yml', '.yaml', '.toml', '.ini', '.conf', '.cfg',
+  '.xml', '.html', '.htm', '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.css', '.sh', '.py', '.go', '.rs', '.java',
+  '.sql', '.diff', '.patch', '.srt', '.vtt',
+])
+/** The type every text preview is served as. */
+export const TEXT_PREVIEW_TYPE = 'text/plain; charset=utf-8'
+
 const DIRECTORY_SKIP = new Set(['node_modules', '.git', '.svn', '.hg', '.pnpm', '.cache', '.next', '__pycache__'])
 
 /** Content type of a file name (never a server path: only the extension is read). */
@@ -83,6 +98,25 @@ export function mediaKind(type) {
 /** Content type of a file name when it is media the page can preview, else undefined. */
 export function previewKindOf(name) {
   return mediaKind(mimeOf(name))
+}
+
+/** `video` | `audio` | `image` | `text` | undefined: how the page's pane shows a file name. */
+export function paneKindOf(name) {
+  return previewKindOf(name) ?? (TEXT_PREVIEW_EXTS.has(extname(name).toLowerCase()) ? 'text' : undefined)
+}
+
+/**
+ * Content type to serve a file to the page's preview as, or undefined when the
+ * page may not preview it. Text-like files always go out as `text/plain`.
+ */
+export function previewTypeOf(name) {
+  const kind = paneKindOf(name)
+  if (kind === 'text') return TEXT_PREVIEW_TYPE
+  if (kind === undefined) {
+    const type = mimeOf(name)
+    return INLINE_TYPES.has(type) ? type : undefined
+  }
+  return mimeOf(name)
 }
 
 /**
@@ -168,7 +202,7 @@ export async function streamBytes(req, res, handle, { start, end }) {
 }
 
 /**
- * One directory, for the page's browser: folders and previewable files, each
+ * One directory, for the page's browser: folders, media and text-like files, each
  * checked individually against the roots and the deny list.
  * @param {string} dir
  * @param {{ roots: string[], deny: readonly string[], limit?: number }} options
@@ -196,11 +230,11 @@ export async function listDir(dir, { roots, deny, limit = 400 }) {
       continue
     }
     if (!dirent.isFile()) continue
-    const kind = previewKindOf(dirent.name)
+    const kind = paneKindOf(dirent.name)
     if (kind === undefined) continue
     let info
     try { info = await stat(full) } catch { continue }
-    entries.push({ name: dirent.name, path: full, dir: false, size: info.size, mtime: info.mtime.toISOString(), kind, mime: mimeOf(dirent.name) })
+    entries.push({ name: dirent.name, path: full, dir: false, size: info.size, mtime: info.mtime.toISOString(), kind, mime: previewTypeOf(dirent.name) })
   }
   entries.sort((a, b) => (a.dir === b.dir ? a.name.localeCompare(b.name) : a.dir ? -1 : 1))
   return { ok: true, dir: real, entries }
