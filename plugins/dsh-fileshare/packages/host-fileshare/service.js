@@ -10,9 +10,10 @@
 import { mkdir, realpath, stat } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 
-import { INLINE_TYPES, listDir, mimeOf, previewKindOf, recentMedia } from './media.js'
+import { listDir, paneKindOf, previewTypeOf, recentMedia } from './media.js'
 import { effectiveRoots, deniedBy, isInside, resolveShareable, resolveUploadDir } from './paths.js'
 import { linkState } from './store.js'
+import { collectFolder, folderTooBig } from './zip.js'
 
 export const ROUTE_BASE = '/api/fileshare'
 export const DOWNLOAD_BASE = `${ROUTE_BASE}/d`
@@ -56,6 +57,12 @@ export function formatBytes(bytes) {
   let unit = 0
   while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit += 1 }
   return `${value >= 10 ? value.toFixed(0) : value.toFixed(1)} ${units[unit]}`
+}
+
+/** The zip's name for a folder: its own name, or `files` for a bare root like `/`. */
+function zipBaseName(dir) {
+  const name = basename(dir).replace(/[\u0000-\u001f\u007f<>:"|?*\\/]/g, '_').replace(/^[.\s]+/, '')
+  return name === '' ? 'files' : name
 }
 
 export function createService({ config, store, logger }) {
@@ -122,26 +129,36 @@ export function createService({ config, store, logger }) {
       target = await resolveHubOutput(input.hubTask, input.name)
     } else {
       const { roots: allowed } = await roots(input.cwd)
-      const found = await resolveShareable(input.path, { cwd: input.cwd, roots: allowed, deny: config.deny })
+      const found = await resolveShareable(input.path, { cwd: input.cwd, roots: allowed, deny: config.deny, allowDir: true })
       if (!found.ok) throw new ShareError(`cannot share ${String(input.path)}: ${found.reason}`, found.reason === 'file not found' ? 404 : 403)
       target = found
+      if (found.dir === true) {
+        // A folder goes out as one zip built on the fly; count what it would hold now.
+        const collected = await collectFolder(found.real, { roots: [found.root], deny: config.deny })
+        const tooBig = folderTooBig(collected)
+        if (tooBig !== undefined) throw new ShareError(`cannot share ${String(input.path)}: ${tooBig}`, 413)
+        target = { ...found, size: collected.bytes, fileCount: collected.files.length }
+      }
     }
     const ttl = minutes(input.ttlMinutes, config.downloadTtlMinutes, config.downloadMaxTtlMinutes, 'ttl_minutes')
-    const fileName = basename(target.real)
+    const isDir = target.dir === true
+    const fileName = isDir ? `${zipBaseName(target.real)}.zip` : basename(target.real)
     const { link, token } = await store.create({
       kind: 'download',
       path: target.real,
       root: target.root,
       name: fileName,
       size: target.size,
+      ...(isDir ? { dir: true, fileCount: target.fileCount } : {}),
       expiresAt: new Date(Date.now() + ttl * 60000).toISOString(),
       maxDownloads: optionalCount(input.maxDownloads, 'max_downloads'),
       note: note(input.note),
       by: input.by,
     })
-    log(`dsh-fileshare: download link ${link.id} for ${fileName} (${formatBytes(target.size)}), ${ttl} min, by ${input.by}`)
+    log(`dsh-fileshare: download link ${link.id} for ${fileName} (${isDir ? `folder, ${target.fileCount} files, ` : ''}${formatBytes(target.size)}), ${ttl} min, by ${input.by}`)
     const { base, source } = await publicBase()
-    return { ...view(link), ...linkUrl(base, 'download', token, fileName), baseSource: source }
+    // `path` becomes the link's URL path; the shared file or folder stays reachable as `filePath`.
+    return { ...view(link), ...linkUrl(base, 'download', token, fileName), filePath: link.path, baseSource: source }
   }
 
   /**
@@ -210,9 +227,9 @@ export function createService({ config, store, logger }) {
     const { roots: allowed } = await roots(undefined)
     const found = await resolveShareable(input.trim(), { roots: allowed, deny: config.deny })
     if (!found.ok) throw new ShareError(`cannot preview ${input}: ${found.reason}`, found.reason === 'file not found' ? 404 : 403)
-    const type = mimeOf(found.real)
-    if (!INLINE_TYPES.has(type)) throw new ShareError('this file type cannot be previewed in the page', 415)
-    return { real: found.real, name: basename(found.real), size: found.size, mtimeMs: found.mtimeMs, type, kind: previewKindOf(found.real) }
+    const type = previewTypeOf(found.real)
+    if (type === undefined) throw new ShareError('this file type cannot be previewed in the page', 415)
+    return { real: found.real, name: basename(found.real), size: found.size, mtimeMs: found.mtimeMs, type, kind: paneKindOf(found.real) }
   }
 
   /** One allowed folder, for the page's picker (folders + previewable files). */
@@ -250,6 +267,7 @@ export function view(link, now = Date.now()) {
   if (link.note !== undefined) out.note = link.note
   if (link.revokedAt !== undefined) out.revokedAt = link.revokedAt
   if (link.kind === 'download') {
+    if (link.dir === true) { out.dir = true; out.fileCount = link.fileCount }
     out.size = link.size
     out.downloads = link.downloads
     out.maxDownloads = link.maxDownloads
