@@ -104,7 +104,7 @@ import sys
 import time
 
 PROTOCOL = "dsh-agent/2.0"
-EXECUTOR_VERSION = "worker_executor/1.0.0"
+EXECUTOR_VERSION = "worker_executor/1.0.1"
 BOXES = ("inbox", "working", "outbox", "failed", "archive")
 TASK_ID_RE = re.compile(r"[A-Za-z0-9_.-]{1,96}")
 # same rule the hub applies to output file names (agent_client.FILE_NAME_RE)
@@ -1043,14 +1043,19 @@ class Logger:
 def resolve_root(args, worker_dir):
     """Exchange folder, log file and lock file of this executor.
 
-    --root names the folder outright (log / lock then default to the worker folder). Otherwise
+    --root names the folder outright (the log then defaults to the worker folder, the lock stays
+    in the exchange folder, where agent_client.py looks for it). Otherwise
     the agent is picked exactly as `agent_client.py run` picks it (--agent, DSH_AGENT, or the only
     agents/<id>.json) and its own files are used: exchange/<agent>/, logs/<agent>.executor.log and
     a lock inside the exchange folder -- so the executor always reads the inbox the client writes."""
     if args.root:
-        return {"exchange": os.path.abspath(os.path.expanduser(args.root)), "agent": args.agent,
+        root = os.path.abspath(os.path.expanduser(args.root))
+        # The lock lives in the exchange folder in both modes: agent_client.py looks for a live
+        # executor there, and with the lock elsewhere it took the inbox for unattended and gave
+        # queued tasks back to the hub.
+        return {"exchange": root, "agent": args.agent,
                 "executor_log": os.path.join(worker_dir, "executor.log"),
-                "executor_lock": os.path.join(worker_dir, "executor.lock")}
+                "executor_lock": os.path.join(root, ".executor.lock")}
     here = os.path.dirname(os.path.abspath(__file__))
     if here not in sys.path:
         sys.path.insert(0, here)

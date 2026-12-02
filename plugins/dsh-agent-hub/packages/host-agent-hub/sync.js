@@ -134,6 +134,14 @@ export function isOffline(error) {
   return error?.status === undefined || error.status >= 500 || ['hub-unreachable', 'hub-timeout'].includes(error.code)
 }
 
+/**
+ * The hub (or a proxy in front of it) is busy rather than saying no: a rate limit, a request
+ * that timed out. Like being offline, it is waited out, never taken as "this task is not ours".
+ */
+export function isBusy(error) {
+  return [408, 425, 429].includes(error?.status)
+}
+
 /** First non-empty line of a text, at most `max` characters. */
 function oneLine(text, max) {
   const line = String(text ?? '').split(/\r?\n/).map(part => part.trim()).find(part => part !== '') ?? ''
@@ -206,6 +214,10 @@ const SETTLES = new Set(['answered', 'completed', 'failed', 'cancelled', 'waitin
 
 /** Kinds that end a run: the publisher gets the whole result once per (task, attempt). */
 const FINAL_KINDS = new Set(['completed', 'failed', 'needs_input', 'waiting_input'])
+/** Task states whose end line a gap in the event stream may have swallowed (see catchUp). */
+const CATCH_UP_STATUSES = ['completed', 'failed', 'waiting_input']
+/** At most this many end lines one by one after a gap; the rest are counted in one line. */
+const CATCH_UP_LINES = 20
 
 /** Text flattened to one line (a 作战室 notice is one line per item), at most `max` characters. */
 function flat(text, max) {
@@ -266,7 +278,7 @@ export function createSync(deps) {
   const opts = { mirror: true, notices: true, watchAll: false, intervalMs: 10_000, stepEveryMs: 30_000, backfillHours: 12, waitSeconds: 20, stallMinutes: 20, stallCheckMs: 120_000, ...deps.options }
   const now = deps.now ?? (() => Date.now())
   const profile = PROFILE_RE.test(deps.profile ?? '') ? deps.profile : 'default'
-  let state = { tasks: {}, cursor: undefined, startedAt: undefined, said: {}, stalled: {}, delivered: {} }
+  let state = { tasks: {}, cursor: undefined, startedAt: undefined, readAt: undefined, said: {}, stalled: {}, delivered: {} }
   let loaded = false
   let stopped = false
   let mirrorBusy = false
@@ -278,7 +290,7 @@ export function createSync(deps) {
     loaded = true
     try {
       const raw = JSON.parse(await readFile(deps.stateFile, 'utf8'))
-      if (raw && typeof raw === 'object') state = { tasks: raw.tasks ?? {}, cursor: raw.cursor, startedAt: raw.startedAt, said: raw.said ?? {}, stalled: raw.stalled ?? {}, delivered: raw.delivered ?? {} }
+      if (raw && typeof raw === 'object') state = { tasks: raw.tasks ?? {}, cursor: raw.cursor, startedAt: raw.startedAt, readAt: raw.readAt, said: raw.said ?? {}, stalled: raw.stalled ?? {}, delivered: raw.delivered ?? {} }
     } catch { /* first run */ }
     state.startedAt ??= new Date(now()).toISOString()
   }
@@ -386,7 +398,9 @@ export function createSync(deps) {
           await syncRow(row)
           synced++
         } catch (error) {
-          if (isOffline(error)) { wentOffline(error); break }
+          // Busy (429 and the like) is not a refusal: with many tasks a rate limit used to mark
+          // every row it hit as gone, and those tasks were never mirrored again.
+          if (isOffline(error) || isBusy(error)) { wentOffline(error); break }
           // The hub refused this row (e.g. task gone, not ours): stop mirroring it, keep the others going.
           logger.warn(`agent-hub sync: ${row.id} not mirrored (${error?.code ?? 'error'}: ${error?.message ?? error})`)
           state.tasks[row.id] = { ...(state.tasks[row.id] ?? { hubId: hubTaskId(profile, row.id) }), gone: true }
@@ -406,7 +420,7 @@ export function createSync(deps) {
             await client.cancel(rec.hubId, '本机已没有这个任务')
             rec.finished = true
           } catch (error) {
-            if (isOffline(error)) { wentOffline(error); break }
+            if (isOffline(error) || isBusy(error)) { wentOffline(error); break }
             rec.gone = true
           }
         }
@@ -436,10 +450,24 @@ export function createSync(deps) {
     }
     const out = await client.events({ after: state.cursor, wait, ...inbox() })
     backOnline()
+    const caught = { lines: [], shown: [] }
     if (out.reset) {
-      state.cursor = out.latest ?? 0
-      await save()
-      return { lines: [] }
+      // The stream no longer has everything after our cursor: this DSH was away longer than the
+      // hub keeps events, or many tasks pushed them out. Results in that gap used to be dropped
+      // with it; look them up instead. Then, if the hub's stream simply started over (its cursor
+      // is behind ours), go on from its end; else read on from the oldest event it still keeps,
+      // which this same answer carries.
+      const ahead = state.cursor > (out.latest ?? 0)
+      logger.warn(`agent-hub sync: the hub's event stream ${ahead ? 'started over' : 'no longer has every event since the last read'}; looking up results that finished meanwhile`)
+      Object.assign(caught, await catchUp())
+      if (ahead || (out.events ?? []).length === 0) {
+        state.cursor = out.latest ?? 0
+        state.readAt = new Date(now()).toISOString()
+        await save()
+        tell(caught.lines)
+        await markDelivered(caught.shown)
+        return { lines: caught.lines }
+      }
     }
     // One line per task per read: its latest news. A line the 作战室 already got for
     // that task (the same words) is not sent again, also across a restart.
@@ -482,8 +510,8 @@ export function createSync(deps) {
       keys.sort((a, b) => String(state.delivered[a]).localeCompare(String(state.delivered[b])))
       for (const key of keys.slice(0, keys.length - SAID_MAX)) delete state.delivered[key]
     }
-    const lines = []
-    const shown = []
+    const lines = [...caught.lines]
+    const shown = [...caught.shown]
     for (const [taskId, line] of latest) {
       // A question or decision that later news in this read would have hidden goes first
       // (unless the run's end line already carries it).
@@ -504,18 +532,74 @@ export function createSync(deps) {
       for (const id of ids.slice(0, ids.length - SAID_MAX)) delete state.said[id]
     }
     state.cursor = out.next ?? state.cursor
+    state.readAt = new Date(now()).toISOString()
     await save()
+    tell(lines)
+    await markDelivered(shown)
+    return { lines }
+  }
+
+  function tell(lines) {
     const router = deps.router?.()
     for (const line of lines) {
       if (router !== undefined && typeof router.notice === 'function') router.notice(line)
       else logger.info(`agent-hub: ${line}`)
     }
-    // Tell the hub the result / question reached this 作战室 (the timeline's `delivered`).
-    // Best effort: an older hub has no such route, and a miss never holds the stream up.
-    if (shown.length > 0 && typeof client.delivered === 'function' && router !== undefined && typeof router.notice === 'function') {
-      try { await client.delivered(shown.slice(0, 100), profile) } catch (error) { if (!isOffline(error) && error?.status !== 404) logger.warn(`agent-hub sync: delivered: ${error?.code ?? 'error'}: ${error?.message ?? error}`) }
+  }
+
+  /** Tell the hub the result / question reached this 作战室 (the timeline's `delivered`).
+   *  Best effort: an older hub has no such route, and a miss never holds the stream up. */
+  async function markDelivered(shown) {
+    const router = deps.router?.()
+    if (shown.length === 0 || typeof client.delivered !== 'function' || router === undefined || typeof router.notice !== 'function') return
+    for (let i = 0; i < shown.length; i += 100) {
+      try { await client.delivered(shown.slice(i, i + 100), profile) } catch (error) { if (!isOffline(error) && error?.status !== 404) logger.warn(`agent-hub sync: delivered: ${error?.code ?? 'error'}: ${error?.message ?? error}`) }
     }
-    return { lines }
+  }
+
+  /**
+   * After a gap in the event stream: this DSH's tasks that finished (or put a question) since
+   * the last good read, whose end line the 作战室 has not had. One line each, as the stream
+   * would have sent it; a task already told is not told twice.
+   */
+  async function catchUp() {
+    // From the last good read (a minute's overlap); a state file from before readAt was kept: the last hour.
+    const read = Date.parse(state.readAt ?? '')
+    const since = Number.isFinite(read) ? read - 60_000 : now() - 3600_000
+    const lines = []
+    const shown = []
+    let more = 0
+    const at = new Date(now()).toISOString()
+    for (const status of CATCH_UP_STATUSES) {
+      let rows
+      try { rows = await client.listTasks({ status, history: 'include', limit: 200 }) } catch (error) {
+        if (isOffline(error)) throw error // the cursor stays: the whole read is tried again
+        logger.warn(`agent-hub sync: catch-up (${status}): ${error?.code ?? 'error'}: ${error?.message ?? error}`)
+        continue
+      }
+      for (const row of rows ?? []) {
+        const kind = typeof row?.origin === 'string' ? row.origin : row?.origin?.kind
+        if (typeof row?.task_id !== 'string' || kind === 'local' || !mine(row)) continue
+        const ended = Date.parse(row.finished_at ?? row.updated_at ?? '')
+        if (!Number.isFinite(ended) || ended < since) continue
+        const key = `${row.task_id}#${row.attempts ?? 0}`
+        if (status !== 'waiting_input' && state.delivered[key] !== undefined) continue
+        let task
+        try { task = await client.getTask(row.task_id) } catch (error) {
+          if (isOffline(error)) throw error
+          continue
+        }
+        const line = resultLineOf(task)
+        if (state.said[row.task_id]?.line === line) continue
+        if (status !== 'waiting_input') state.delivered[key] = at
+        state.said[row.task_id] = { line, at }
+        if (lines.length >= CATCH_UP_LINES) { more++; continue }
+        lines.push(line)
+        shown.push(row.task_id)
+      }
+    }
+    if (more > 0) lines.push(`另有 ${more} 个任务在这段时间结束了（task_list 可以看全部）`)
+    return { lines, shown }
   }
 
   /**
@@ -530,10 +614,15 @@ export function createSync(deps) {
     const limitMs = opts.stallMinutes * 60_000
     if (!(limitMs > 0)) return { lines: [] }
     await load()
-    const rows = await client.listTasks({ limit: 200 })
+    // One list per open state: a single newest-200 list left older open tasks out once there were many.
+    const byId = new Map()
+    for (const status of ['running', 'accepted']) {
+      for (const row of await client.listTasks({ status, limit: 200 }) ?? []) if (typeof row?.task_id === 'string') byId.set(row.task_id, row)
+    }
+    const rows = [...byId.values()]
     const lines = []
     const active = new Set()
-    for (const row of rows ?? []) {
+    for (const row of rows) {
       if (row?.status !== 'accepted' && row?.status !== 'running') continue
       const kind = typeof row.origin === 'string' ? row.origin : row.origin?.kind
       if (kind === 'local') continue
