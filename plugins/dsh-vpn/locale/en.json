@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "VPN",
+    "description": "Manages a split-tunnel openfortivpn VPN on a Linux server (password or token URL), with a connection watchdog and a read-only vpn_status tool. Required: openfortivpn and ppp installed on the server (1.18+ for token URLs), and one profile created on the VPN page.",
+    "detail": "README.md"
+  }
+}
