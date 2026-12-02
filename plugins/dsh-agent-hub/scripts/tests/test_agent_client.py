@@ -1778,9 +1778,11 @@ class TestInboxStaleAndRunMode(TempCase):
 
     def test_stale_inbox_without_executor_is_warned_and_released(self):
         now = 10000.0
+        clock = [now - 200]  # the client has been up for 200 s and never saw an executor
         hub = FakeHub()
         br = ac.Bridge(hub, self.ex, 2, log=self.logs, node="mydesk",
-                       inbox_stale_seconds=120, wall_clock=lambda: now)
+                       inbox_stale_seconds=120, wall_clock=lambda: clock[0])
+        clock[0] = now
         self._put_inbox("t-stuck", 180, base_now=now)
         self._put_inbox("t-fresh", 30, base_now=now)
         br.heartbeat("idle")
@@ -1792,6 +1794,24 @@ class TestInboxStaleAndRunMode(TempCase):
         self.assertTrue(os.path.isfile(os.path.join(self.ex, "archive", "t-stuck", ac.RELEASE_MARK)))
         self.assertTrue(os.path.isdir(os.path.join(self.ex, "inbox", "t-fresh")))
         self.assertIn("stuck in inbox/", self.logs.joined())
+
+    def test_stale_inbox_is_kept_while_the_executor_is_only_restarting(self):
+        """An executor seen a minute ago (restart, update) is not gone: its queue stays."""
+        clock = [10000.0]
+        alive = [True]
+        hub = FakeHub()
+        br = ac.Bridge(hub, self.ex, 2, log=self.logs, node="mydesk", inbox_stale_seconds=120,
+                       wall_clock=lambda: clock[0], executor_alive=lambda: alive[0])
+        self._put_inbox("t-queued", 300, base_now=clock[0])
+        br.heartbeat("idle")  # executor seen
+        alive[0] = False
+        clock[0] += 60
+        br.heartbeat("idle")
+        self.assertEqual(hub.of("release"), [], "a restart shorter than the window releases nothing")
+        self.assertTrue(os.path.isdir(os.path.join(self.ex, "inbox", "t-queued")))
+        clock[0] += 70  # now gone for 130 s >= 120 s
+        br.heartbeat("idle")
+        self.assertEqual([c[1] for c in hub.of("release")], ["t-queued"])
 
     def test_stale_inbox_is_kept_when_executor_lock_is_held(self):
         now = 10000.0
@@ -1883,7 +1903,7 @@ class TestClientVersionCompat(TempCase):
     """P1-4: CLIENT_VERSION 2.2.0 and min_client_version / features checks in check / doctor / heartbeat."""
 
     def test_client_version_is_2_2_0(self):
-        self.assertEqual(ac.CLIENT_VERSION, "agent_client/2.2.0")
+        self.assertEqual(ac.CLIENT_VERSION, "agent_client/2.3.0")
         self.assertTrue(ac.is_version_below("agent_client/2.1.0", "agent_client/2.2.0"))
         self.assertFalse(ac.is_version_below("agent_client/2.2.0", "agent_client/2.2.0"))
         self.assertTrue(ac.is_version_below("agent_client/2.2.0", "agent_client/2.10.0"))
