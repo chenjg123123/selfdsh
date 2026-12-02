@@ -58,6 +58,8 @@ before(async () => {
   await writeFile(join(project, 'out', 'big.bin'), Buffer.alloc(100000, 7))
   await writeFile(join(project, 'out', 'clip.mp4'), Buffer.alloc(4000, 3))
   await writeFile(join(project, 'out', 'clip.webm'), Buffer.alloc(64, 4))
+  await writeFile(join(project, 'out', 'data.json'), '{"a":1}')
+  await writeFile(join(project, 'out', 'conf.yaml'), 'key: value\n')
   await writeFile(join(project, 'page.html'), '<script>alert(1)</script>')
   await writeFile(join(project, '.env'), 'SECRET=1')
   await mkdir(join(project, '.git'), { recursive: true })
@@ -67,7 +69,7 @@ before(async () => {
   ctx = make()
   const connection = () => ({ requestRejection: () => (loggedIn ? undefined : 401) })
   const routes = [
-    ...createPublicRoutes({ store: ctx.store }),
+    ...createPublicRoutes({ store: ctx.store, deny: ctx.config.deny }),
     ...createManageRoutes({ service: ctx.service, store: ctx.store, config: ctx.config, secure: () => false }).map(r => requireLogin(r, connection)),
   ]
   server = await startServer(routes)
@@ -470,10 +472,25 @@ describe('preview routes', () => {
   })
 
   test('non-previewable types and directories are refused', async () => {
-    const html = await fetch(preview(join(project, 'page.html')))
-    assert.equal(html.status, 415)
+    const binary = await fetch(preview(join(project, 'out', 'big.bin')))
+    assert.equal(binary.status, 415)
     const dir = await fetch(preview(join(project, 'out')))
     assert.equal(dir.status, 403)
+  })
+
+  test('text-like files (json, yaml, html, code) are previewed as plain text, never run', async () => {
+    const json = await fetch(preview(join(project, 'out', 'data.json')))
+    assert.equal(json.status, 200)
+    assert.equal(json.headers.get('content-type'), 'text/plain; charset=utf-8')
+    assert.equal(await json.text(), '{"a":1}')
+    const yaml = await fetch(preview(join(project, 'out', 'conf.yaml')), { headers: { range: 'bytes=0-3' } })
+    assert.equal(yaml.status, 206)
+    assert.equal(await yaml.text(), 'key:')
+    const html = await fetch(preview(join(project, 'page.html')))
+    assert.equal(html.status, 200)
+    assert.equal(html.headers.get('content-type'), 'text/plain; charset=utf-8')
+    assert.equal(html.headers.get('x-content-type-options'), 'nosniff')
+    assert.match(html.headers.get('content-security-policy'), /sandbox/)
   })
 
   test('recent and browse only offer previewable files inside the roots', async () => {
@@ -488,6 +505,8 @@ describe('preview routes', () => {
     const browse = await (await fetch(url(`/api/fileshare/browse?dir=${encodeURIComponent(join(project, 'out'))}`))).json()
     assert.equal(browse.entries.some(entry => entry.name === 'clip.mp4' && entry.kind === 'video'), true)
     assert.equal(browse.entries.some(entry => entry.name === 'big.bin'), false)
+    assert.equal(browse.entries.some(entry => entry.name === 'data.json' && entry.kind === 'text'), true)
+    assert.equal(names.includes('data.json'), false)
     assert.equal((await fetch(url(`/api/fileshare/browse?dir=${encodeURIComponent(outside)}`))).status, 403)
   })
 })

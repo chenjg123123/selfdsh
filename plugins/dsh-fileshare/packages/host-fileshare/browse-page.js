@@ -14,14 +14,21 @@
  * Paths are relative to one allowed root. Absolute paths, `~`, a `..` segment
  * and a symlink that resolves outside the root are all refused with 403.
  *
+ * `/view` (a file) and `/browse` (a folder) also offer「生成分享链接」: one click
+ * makes a real temporary download link through `POST /api/fileshare/create`
+ * (same login, same `x-dsh-fileshare` header), so the link can go to someone
+ * without a DSH login. A folder is shared as a zip. The script that does it
+ * carries a per-response nonce; nothing else on the page may run.
+ *
  * @module dsh-host-fileshare/browse-page
  */
 
+import { randomBytes } from 'node:crypto'
 import { constants } from 'node:fs'
 import { open, readdir, realpath, stat } from 'node:fs/promises'
 import { extname, join, relative, sep } from 'node:path'
 
-import { FILE_CSP, INLINE_TYPES, mimeOf, planFileResponse, previewKindOf, streamBytes } from './media.js'
+import { FILE_CSP, INLINE_TYPES, TEXT_PREVIEW_EXTS, mimeOf, planFileResponse, previewKindOf, streamBytes } from './media.js'
 import { checkAllowed, isInside } from './paths.js'
 
 const PAGE_HEADERS = {
@@ -34,10 +41,52 @@ const PAGE_HEADERS = {
 
 /** Page CSP: no script at all; styles are inline in the page. */
 const PAGE_CSP = "default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'; frame-src 'self'; form-action 'none'; base-uri 'none'"
-/** The preview page adds one inline script (the 复制直链 button); user content is always escaped, never parsed. */
-const VIEW_CSP = `${PAGE_CSP}; script-src 'unsafe-inline'`
+/**
+ * Pages with the share / copy buttons run one script, allowed by a nonce made
+ * per response (no inline handlers, no 'unsafe-inline'); it may only call this
+ * origin. User content is always escaped, never parsed.
+ */
+function scriptCsp(nonce) {
+  return `${PAGE_CSP}; script-src 'nonce-${nonce}'; connect-src 'self'`
+}
 
-const TEXT_EXTENSIONS = new Set(['.md', '.txt', '.json', '.log', '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.css', '.html', '.htm', '.csv', '.yml', '.yaml', '.ini', '.conf', '.sh', '.py', '.toml', '.xml'])
+/**
+ * The share widget: buttons with `data-share` (absolute path to share) and
+ * `data-copy` (text to copy). Everything it shows is set with textContent.
+ */
+const SHARE_SCRIPT = `(function(){
+function copy(text,btn,label){var done=function(){btn.textContent='已复制';setTimeout(function(){btn.textContent=label},1500)};
+if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(text).then(done,function(){window.prompt('复制这个链接',text)})}else{window.prompt('复制这个链接',text)}}
+document.querySelectorAll('[data-copy]').forEach(function(btn){var label=btn.textContent;btn.addEventListener('click',function(){var v=btn.getAttribute('data-copy');copy(v.charAt(0)==='/'?location.origin+v:v,btn,label)})});
+var out=document.getElementById('share-out');
+document.querySelectorAll('[data-share]').forEach(function(btn){var label=btn.textContent;btn.addEventListener('click',function(){
+var ttl=document.getElementById('share-ttl');btn.disabled=true;btn.textContent='生成中…';
+fetch('/api/fileshare/create',{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json','x-dsh-fileshare':'1'},
+body:JSON.stringify({kind:'download',path:btn.getAttribute('data-share'),ttlMinutes:ttl?Number(ttl.value):60})})
+.then(function(r){return r.json().then(function(j){return {ok:r.ok,j:j}})})
+.then(function(res){out.hidden=false;out.textContent='';
+if(!res.ok){var e=document.createElement('div');e.className='err';e.textContent='没能生成：'+((res.j&&res.j.error&&res.j.error.message)||'未知错误');out.appendChild(e);return}
+var link=res.j.url||location.origin+res.j.path;var row=document.createElement('div');row.className='share-row';
+var input=document.createElement('input');input.readOnly=true;input.value=link;input.addEventListener('focus',function(){input.select()});
+var c=document.createElement('button');c.type='button';c.className='btn primary';c.textContent='复制链接';c.addEventListener('click',function(){copy(link,c,'复制链接')});
+row.appendChild(input);row.appendChild(c);out.appendChild(row);
+var m=document.createElement('p');m.className='meta';
+m.textContent=(res.j.dir?'文件夹打包成 '+res.j.name+'，共 '+res.j.fileCount+' 个文件，下载时现打包。':'')+'有效到 '+new Date(res.j.expiresAt).toLocaleString()+'，不用登录就能下载；不要了可以在「文件中转」页撤销。'+(res.j.url?'':' 还不知道对外地址，上面是用当前地址拼的。');
+out.appendChild(m)})
+.catch(function(err){out.hidden=false;out.textContent='';var e=document.createElement('div');e.className='err';e.textContent='没能生成：'+err;out.appendChild(e)})
+.finally(function(){btn.disabled=false;btn.textContent=label})})});
+})();`
+
+/** The share controls for one file or folder: lifetime picker, button, result area. */
+function shareControls(realPath, label) {
+  return `<select id="share-ttl" class="btn" aria-label="有效期"><option value="60">1 小时</option><option value="1440">1 天</option><option value="10080">7 天</option></select>`
+    + `<button class="btn primary" type="button" data-share="${escapeHtml(realPath)}">${escapeHtml(label)}</button>`
+}
+
+const SHARE_OUT = '<div id="share-out" class="share-out" hidden></div>'
+
+/** Same list as the page's preview pane (media.js), so both agree on what is text. */
+const TEXT_EXTENSIONS = TEXT_PREVIEW_EXTS
 const TEXT_LIMIT = 256 * 1024
 const LIST_LIMIT = 5000
 
@@ -120,6 +169,11 @@ td.num { font-size:12px; }
 .viewer iframe { width:100%; height:78vh; border:0; background:#fff; }
 pre.text { margin:0; padding:12px; overflow:auto; max-height:78vh; background:var(--bg); border-radius:8px; font:12px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; white-space:pre-wrap; word-break:break-word; }
 .meta { color:var(--dim); font-size:12px; margin-top:8px; }
+select.btn { padding:6px 8px; }
+.btn[disabled] { opacity:.6; cursor:default; }
+.share-out { margin:-4px 0 14px; }
+.share-row { display:flex; gap:8px; }
+.share-row input { flex:1; min-width:0; padding:7px 10px; border:1px solid var(--line); border-radius:8px; background:var(--card); color:var(--fg); font:12px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; }
 `
 
 /** One HTML response. `body` is already escaped where it needs to be. */
@@ -128,8 +182,13 @@ function sendPage(req, res, status, html, csp = PAGE_CSP) {
   res.end(req.method === 'HEAD' ? undefined : html)
 }
 
-function shell(title, inner) {
-  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title><style>${STYLE}</style></head><body>${inner}</body></html>`
+function shell(title, inner, nonce) {
+  const script = nonce === undefined ? '' : `<script nonce="${nonce}">${SHARE_SCRIPT}</script>`
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title><style>${STYLE}</style></head><body>${inner}${script}</body></html>`
+}
+
+function newNonce() {
+  return randomBytes(16).toString('base64')
 }
 
 function errorPage(title, message) {
@@ -301,11 +360,13 @@ export function createBrowserRoutes({ service, config, logger }) {
       + `<div class="toolbar">${parent === undefined ? '' : `<a class="btn" href="${up(parent)}">↑ 返回上级</a>`}`
       + `${sortLink('name')}${sortLink('size')}${sortLink('time')}`
       + `<span class="spacer"></span><a class="chip" href="/browse?${entryQuery(located.rel, located.index, 'dir')}">刷新</a>${rootSwitch}</div>`
+      + (entries.length === 0 ? '' : `<div class="actions">${shareControls(located.real, '打包分享此文件夹')}</div>${SHARE_OUT}`)
       + (entries.length === 0
         ? '<div class="empty">这个目录是空的（或其中的文件都被拒绝规则过滤了）。</div>'
         : `<table><thead><tr><th></th><th>名称</th><th class="num">大小</th><th class="num">修改时间</th></tr></thead><tbody>${rows}</tbody></table>`)
       + `<p class="meta">${entries.length} 项${listing.skipped > 0 ? ` · 跳过 ${listing.skipped} 项（符号链接、拒绝规则或非普通文件）` : ''}${entries.length >= LIST_LIMIT ? ` · 只显示前 ${LIST_LIMIT} 项` : ''}</p>`
-    sendPage(req, res, 200, shell('文件浏览', inner))
+    const nonce = newNonce()
+    sendPage(req, res, 200, shell('文件浏览', inner, nonce), scriptCsp(nonce))
   }
 
   async function view(req, res) {
@@ -352,11 +413,13 @@ export function createBrowserRoutes({ service, config, logger }) {
     }
 
     const inner = `<h1>${escapeHtml(name)}</h1><p class="sub">${escapeHtml(located.rel)} · ${humanSize(located.info.size)} · ${humanTime(located.info.mtime)}</p>`
-      + `<div class="actions"><a class="btn primary" href="${downloadUrl}">下载</a><a class="btn" href="${backUrl}">返回上级</a>`
-      + `<button class="btn" type="button" onclick="copyLink(this)">复制直链</button></div>`
+      + `<div class="actions"><a class="btn" href="${downloadUrl}">下载</a><a class="btn" href="${backUrl}">返回上级</a>`
+      + `${shareControls(located.real, '生成分享链接')}`
+      + `<button class="btn" type="button" data-copy="${escapeHtml(fileUrl)}" title="这个地址要登录 DSH 才能打开，只适合自己用">复制站内地址（需登录）</button></div>`
+      + SHARE_OUT
       + body
-      + `<script>function copyLink(b){var u=location.origin+${JSON.stringify(fileUrl)};var done=function(){b.textContent='已复制';setTimeout(function(){b.textContent='复制直链'},1500)};if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(u).then(done,function(){prompt('复制这个链接',u)})}else{prompt('复制这个链接',u)}}</script>`
-    sendPage(req, res, 200, shell(name, inner), VIEW_CSP)
+    const nonce = newNonce()
+    sendPage(req, res, 200, shell(name, inner, nonce), scriptCsp(nonce))
   }
 
   /** First bytes of a text file, for the preview. */
@@ -386,7 +449,7 @@ export function createBrowserRoutes({ service, config, logger }) {
     const params = query(req)
     const located = await locate(params.get('path'), params.get('root'))
     if (!located.ok) { sendPage(req, res, located.status, errorPage('打不开这个文件', located.reason)); return }
-    if (located.info.isDirectory()) { sendPage(req, res, 403, errorPage('这是目录', '目录不能直接下载，请打包后再分享。')); return }
+    if (located.info.isDirectory()) { sendPage(req, res, 403, errorPage('这是目录', '目录不能直接下载；在目录页点「打包分享此文件夹」可以拿到一个 zip 下载链接。')); return }
     const name = located.rel.split('/').pop() ?? located.rel
     const type = mimeOf(name)
     const inline = INLINE_TYPES.has(type)

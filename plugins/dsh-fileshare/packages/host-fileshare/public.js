@@ -4,7 +4,8 @@
  * (kind, expiry, revocation, use limits) and the file system (the path must
  * still resolve to the same real path inside the same root).
  *
- *   GET|HEAD  /api/fileshare/d/<token>/<name>   download (Range supported; ?view=1 or ?inline=1 shows safe types inline)
+ *   GET|HEAD  /api/fileshare/d/<token>/<name>   download (Range supported; ?view=1 or ?inline=1 shows safe types inline;
+ *                                               a folder link streams a zip built on the fly, no Range)
  *   GET       /api/fileshare/u/<token>/          upload page (light / dark)
  *   GET       /api/fileshare/u/<token>/?status=1 upload link state as JSON
  *   PUT|POST  /api/fileshare/u/<token>/<name>    receive one file (raw body; `curl -T file <link>` works)
@@ -19,15 +20,16 @@
 
 import { createHash, randomBytes } from 'node:crypto'
 import { constants, createWriteStream } from 'node:fs'
-import { mkdir, open, realpath, rename, rm } from 'node:fs/promises'
+import { mkdir, open, realpath, rename, rm, stat } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 
-import { INLINE_TYPES, SECURITY_HEADERS, mimeOf, planFileResponse, streamBytes } from './media.js'
+import { INLINE_TYPES, SECURITY_HEADERS, contentDisposition, mimeOf, planFileResponse, streamBytes } from './media.js'
 import { isInside, numbered, safeFileName } from './paths.js'
 import { DOWNLOAD_BASE, UPLOAD_BASE, formatBytes } from './service.js'
 import { linkState } from './store.js'
+import { collectFolder, folderTooBig, writeZip } from './zip.js'
 import { uploadPage, notePage } from './upload-page.js'
 
 function wantsHtml(req) {
@@ -72,10 +74,56 @@ const DEAD = {
 
 /**
  * Build the two public routes.
- * @param {{ store: import('./store.js').LinkStore, logger?: any }} deps
+ * @param {{ store: import('./store.js').LinkStore, logger?: any, deny?: readonly string[] }} deps
  */
-export function createPublicRoutes({ store, logger }) {
+export function createPublicRoutes({ store, logger, deny = [] }) {
   const warn = (message) => { try { logger?.warn?.(message) } catch { /* ignore */ } }
+
+  /**
+   * A folder link: walk the folder again now (same root, same deny list, no
+   * symlinks) and stream it as a zip. No Range: the zip is built on the fly,
+   * so a broken download starts over (and counts again).
+   */
+  async function downloadFolder(req, res, link) {
+    let real
+    try {
+      real = await realpath(link.path)
+      if (real !== link.path || !isInside(link.root, real) || !(await stat(real)).isDirectory()) throw new Error('moved')
+    } catch {
+      sendText(req, res, 410, '文件夹已不在', '文件夹已经被移走、改名或删除。')
+      return
+    }
+    const collected = await collectFolder(real, { roots: [link.root], deny })
+    const tooBig = folderTooBig(collected)
+    if (tooBig !== undefined) { sendText(req, res, 413, '文件夹太大', `现在不能打包：${tooBig}`); return }
+    const headers = {
+      ...SECURITY_HEADERS,
+      'content-type': 'application/zip',
+      'content-disposition': contentDisposition('attachment', link.name),
+      'content-security-policy': "default-src 'none'; sandbox",
+      'accept-ranges': 'none',
+      'x-fileshare-files': String(collected.files.length),
+    }
+    if (req.method === 'HEAD') { res.writeHead(200, headers); res.end(); return }
+    const counted = await store.mutate(link.id, (current) => {
+      if (linkState(current) !== 'active') return 'dead'
+      current.downloads += 1
+      current.lastAccessAt = new Date().toISOString()
+      return 'ok'
+    })
+    if (counted !== 'ok') { sendText(req, res, 410, ...DEAD['used-up']); return }
+    res.writeHead(200, headers)
+    try {
+      const done = await writeZip(res, collected.files, { prefix: `${link.name.replace(/\.zip$/, '')}/` })
+      res.end()
+      store.mutate(link.id, (current) => { current.bytesSent = (current.bytesSent ?? 0) + done.bytes; return 'ok' }).catch(() => undefined)
+    } catch (error) {
+      if (!res.destroyed) {
+        warn(`dsh-fileshare: folder download ${link.id} failed: ${error instanceof Error ? error.message : String(error)}`)
+        res.destroy()
+      }
+    }
+  }
 
   async function download(req, res) {
     if (req.method !== 'GET' && req.method !== 'HEAD') { sendText(req, res, 405, '不支持', 'method not allowed', { allow: 'GET, HEAD' }); return }
@@ -84,6 +132,7 @@ export function createPublicRoutes({ store, logger }) {
     if (link === undefined || link.kind !== 'download') { sendText(req, res, 404, '链接无效', '没有这个链接。'); return }
     const state = linkState(link)
     if (state !== 'active') { sendText(req, res, 410, ...DEAD[state]); return }
+    if (link.dir === true) { await downloadFolder(req, res, link); return }
 
     let real
     let handle
