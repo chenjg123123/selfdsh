@@ -1,5 +1,5 @@
 /**
- * 【作战室状态】: what is still open, re-posted to the 作战室 after its history is compacted.
+ * 【指挥中心状态】: what is still open, re-posted to the 指挥中心 after its history is compacted.
  *
  * DSH condenses an old span of the conversation into one summary once the context grows
  * past its threshold (`@deepseek-ai/dsh-compaction-basic`, `thresholdRatio`). The summary
@@ -7,12 +7,14 @@
  * still waiting on the human. The router knows both for certain: its board, and the
  * 【进度提醒】 lines that asked the human something and have not been closed since. After
  * every compaction of the anchor session it injects one short message listing them, so the
- * 作战室 carries on from facts rather than from the summary's recollection.
+ * 指挥中心 carries on from facts rather than from the summary's recollection.
  */
 import { isOpen } from "./board.js";
 import { closesSubject, isAskLine, noticeSubject } from "./notices.js";
 /** First line of the state message. */
-export const STATE_HEAD = '【作战室状态】';
+export const STATE_HEAD = '【指挥中心状态】';
+/** Heads of state messages posted under earlier names, still recognised so they get replaced. */
+const LEGACY_STATE_HEADS = ['【作战室状态】'];
 /** How long an unanswered question stays on the list. */
 export const ASK_TTL_MS = 48 * 60 * 60 * 1000;
 /** Most rows and questions each section lists; the rest are counted. */
@@ -51,13 +53,14 @@ export class OpenAsks {
         return [...this.bySubject.values()].map(ask => ask.line);
     }
 }
-/** Whether an inbox message is a 【作战室状态】 the router posted earlier (and can replace). */
+/** Whether an inbox message is a 【指挥中心状态】 the router posted earlier (and can replace). */
 export function isStateMessage(message) {
     if (message.role !== undefined && message.role !== 'user')
         return false;
     const parts = Array.isArray(message.content) ? message.content : [];
     const first = parts[0];
-    return typeof first?.text === 'string' && first.text.startsWith(STATE_HEAD);
+    const text = first?.text;
+    return typeof text === 'string' && (text.startsWith(STATE_HEAD) || LEGACY_STATE_HEADS.some(head => text.startsWith(head)));
 }
 /** A row worth re-stating: still open, or stopped on a human decision. */
 function isLive(task) {
@@ -70,7 +73,7 @@ function capped(lines) {
     return [`- （另有 ${String(lines.length - kept.length)} 条较早的未列出）`, ...kept.map(line => `- ${line}`)];
 }
 /**
- * The text of one 【作战室状态】 message, or undefined when nothing is open (then nothing
+ * The text of one 【指挥中心状态】 message, or undefined when nothing is open (then nothing
  * is posted: an empty list would only cost tokens).
  * @param tasks - the router board.
  * @param asks - open questions from {@link OpenAsks.list}.
@@ -95,14 +98,14 @@ export function compactStateText(tasks, asks) {
         body.push('', '还在等用户决定或回答的：', ...capped(asks));
     return body.join('\n');
 }
-/** Default context size (tokens) past which the router compacts the 作战室 itself. */
+/** Default context size (tokens) past which the router compacts the 指挥中心 itself. */
 export const ANCHOR_COMPACT_TOKENS = 300_000;
 /** Checks for idle before giving up until the next turn ends. */
 const IDLE_TRIES = 40;
 /** Pause after a failed compaction, so a broken summarizer is not retried every turn. */
 const FAILURE_PAUSE_MS = 10 * 60 * 1000;
 /**
- * Keeps the 作战室 under {@link AnchorCompactorDeps.threshold} tokens.
+ * Keeps the 指挥中心 under {@link AnchorCompactorDeps.threshold} tokens.
  *
  * Fed the context size of each of its replies ({@link sample}) and told when a turn ends
  * ({@link turnEnded}); once the last size is past the threshold it waits for the Agent to
@@ -120,7 +123,7 @@ export class AnchorCompactor {
     constructor(deps) {
         this.deps = deps;
     }
-    /** The context size the 作战室's latest model call reported. */
+    /** The context size the 指挥中心's latest model call reported. */
     sample(tokens) {
         if (tokens !== undefined)
             this.tokens = tokens;
@@ -129,7 +132,7 @@ export class AnchorCompactor {
     compacted() {
         this.tokens = 0;
     }
-    /** A turn of the 作战室 ended: compact soon if it has grown past the threshold. */
+    /** A turn of the 指挥中心 ended: compact soon if it has grown past the threshold. */
     turnEnded() {
         if (this.due())
             this.schedule(0);
@@ -167,7 +170,7 @@ export class AnchorCompactor {
         const engine = this.deps.engine(agent);
         if (engine === undefined) {
             if (!this.warnedNoEngine)
-                this.deps.log.warn('host-router: 作战室 has no compaction service; automatic compaction is off');
+                this.deps.log.warn('host-router: 指挥中心 has no compaction service; automatic compaction is off');
             this.warnedNoEngine = true;
             return;
         }
@@ -177,8 +180,8 @@ export class AnchorCompactor {
             const result = await engine.compactNow(agent, this.abort.signal);
             this.tokens = 0;
             this.deps.log.info(result === null
-                ? `host-router: 作战室 at ${String(before)} tokens, nothing to compact yet`
-                : `host-router: 作战室 at ${String(before)} tokens, compacted (~${String(result.shadowedTokenCount ?? '?')} tokens folded into a summary)`);
+                ? `host-router: 指挥中心 at ${String(before)} tokens, nothing to compact yet`
+                : `host-router: 指挥中心 at ${String(before)} tokens, compacted (~${String(result.shadowedTokenCount ?? '?')} tokens folded into a summary)`);
             if (result === null)
                 this.pausedUntil = (this.deps.now?.() ?? Date.now()) + FAILURE_PAUSE_MS;
         }
@@ -193,7 +196,7 @@ export class AnchorCompactor {
                 return;
             }
             this.pausedUntil = (this.deps.now?.() ?? Date.now()) + FAILURE_PAUSE_MS;
-            this.deps.log.warn(`host-router: could not compact the 作战室 (${String(before)} tokens), retrying in 10 minutes: ${String(error)}`);
+            this.deps.log.warn(`host-router: could not compact the 指挥中心 (${String(before)} tokens), retrying in 10 minutes: ${String(error)}`);
         }
         finally {
             this.running = false;

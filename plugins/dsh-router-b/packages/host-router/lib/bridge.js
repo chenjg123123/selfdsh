@@ -37,7 +37,7 @@ export const VERIFY_PATH = `${BRIDGE_BASE}/verify`;
 export const CONTROL_PATH = `${BRIDGE_BASE}/control`;
 /** `POST` → enable or disable one partition. */
 export const PARTITION_PATH = `${BRIDGE_BASE}/partition`;
-/** `GET` → the 作战室 anchor session id (created or resumed on demand). */
+/** `GET` → the 指挥中心 anchor session id (created or resumed on demand). */
 export const ANCHOR_PATH = `${BRIDGE_BASE}/anchor`;
 /** `GET` → server-sent change notifications. */
 export const EVENTS_PATH = `${BRIDGE_BASE}/events`;
@@ -475,7 +475,7 @@ async function publishRoute(req, res, deps) {
         throw new BridgeError(400, 'bad-request', 'demands holds no non-empty text');
     sendJson(res, 200, await deps.publish(texts));
 }
-/** `GET /api/router/anchor`: the 作战室 session id. */
+/** `GET /api/router/anchor`: the 指挥中心 session id. */
 async function anchorRoute(req, res, deps) {
     if (req.method !== 'GET') {
         sendMethodNotAllowed(res, 'GET');

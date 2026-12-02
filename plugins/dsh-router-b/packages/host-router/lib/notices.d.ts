@@ -1,5 +1,5 @@
 /**
- * 【进度提醒】 messages for the 作战室, kept to one at a time.
+ * 【进度提醒】 messages for the 指挥中心, kept to one at a time.
  *
  * The router posts progress notices into the anchor Agent's inbox. While the
  * anchor is busy those messages wait in its queue, and every new notice used
@@ -34,7 +34,7 @@ export declare function isAskLine(line: string): boolean;
  * never folded away.
  */
 export declare function mergeNoticeLines(older: readonly string[], newer: readonly string[], max?: number): string[];
-/** Closing line of a notice that carries questions: what the 作战室 has to do with them. */
+/** Closing line of a notice that carries questions: what the 指挥中心 has to do with them. */
 export declare const ASK_FOOTER = "\uFF08\u5E26\u300C\u9700\u8981\u4F60\u51B3\u5B9A / \u9700\u8981\u56DE\u7B54 / \u5361\u4F4F\u4E86 / \u6CA1\u6709\u52A8\u9759\u300D\u7684\u6761\u76EE\u5728\u7B49\u7528\u6237\uFF1A\u6309\u89C4\u5219 8 \u76F4\u63A5\u95EE\u7528\u6237\u3002\uFF09";
 /** The text of one 【进度提醒】 message. */
 export declare function noticeText(lines: readonly string[]): string;

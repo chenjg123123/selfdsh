@@ -1,5 +1,5 @@
 /**
- * 【作战室状态】: what is still open, re-posted to the 作战室 after its history is compacted.
+ * 【指挥中心状态】: what is still open, re-posted to the 指挥中心 after its history is compacted.
  *
  * DSH condenses an old span of the conversation into one summary once the context grows
  * past its threshold (`@deepseek-ai/dsh-compaction-basic`, `thresholdRatio`). The summary
@@ -7,12 +7,12 @@
  * still waiting on the human. The router knows both for certain: its board, and the
  * 【进度提醒】 lines that asked the human something and have not been closed since. After
  * every compaction of the anchor session it injects one short message listing them, so the
- * 作战室 carries on from facts rather than from the summary's recollection.
+ * 指挥中心 carries on from facts rather than from the summary's recollection.
  */
 import { type RouterTask } from './board.ts';
 import { type NoticeMessage } from './notices.ts';
 /** First line of the state message. */
-export declare const STATE_HEAD = "\u3010\u4F5C\u6218\u5BA4\u72B6\u6001\u3011";
+export declare const STATE_HEAD = "\u3010\u6307\u6325\u4E2D\u5FC3\u72B6\u6001\u3011";
 /** How long an unanswered question stays on the list. */
 export declare const ASK_TTL_MS: number;
 /** Most rows and questions each section lists; the rest are counted. */
@@ -29,16 +29,16 @@ export declare class OpenAsks {
     /** The open questions, oldest first. */
     list(now?: number): string[];
 }
-/** Whether an inbox message is a 【作战室状态】 the router posted earlier (and can replace). */
+/** Whether an inbox message is a 【指挥中心状态】 the router posted earlier (and can replace). */
 export declare function isStateMessage(message: NoticeMessage): boolean;
 /**
- * The text of one 【作战室状态】 message, or undefined when nothing is open (then nothing
+ * The text of one 【指挥中心状态】 message, or undefined when nothing is open (then nothing
  * is posted: an empty list would only cost tokens).
  * @param tasks - the router board.
  * @param asks - open questions from {@link OpenAsks.list}.
  */
 export declare function compactStateText(tasks: readonly RouterTask[], asks: readonly string[]): string | undefined;
-/** Default context size (tokens) past which the router compacts the 作战室 itself. */
+/** Default context size (tokens) past which the router compacts the 指挥中心 itself. */
 export declare const ANCHOR_COMPACT_TOKENS = 300000;
 /** The part of DSH's compaction service (`ctx.compaction`) the router calls. */
 export interface CompactionEngineLike {
@@ -50,7 +50,7 @@ export interface CompactionEngineLike {
 export interface AnchorCompactorDeps {
     /** Tokens past which to compact; 0 turns it off. */
     readonly threshold: number;
-    /** The live 作战室 Agent, if any. */
+    /** The live 指挥中心 Agent, if any. */
     agent(): {
         readonly status?: string;
     } | undefined;
@@ -65,7 +65,7 @@ export interface AnchorCompactorDeps {
     readonly retryMs?: number;
 }
 /**
- * Keeps the 作战室 under {@link AnchorCompactorDeps.threshold} tokens.
+ * Keeps the 指挥中心 under {@link AnchorCompactorDeps.threshold} tokens.
  *
  * Fed the context size of each of its replies ({@link sample}) and told when a turn ends
  * ({@link turnEnded}); once the last size is past the threshold it waits for the Agent to
@@ -81,11 +81,11 @@ export declare class AnchorCompactor {
     private warnedNoEngine;
     private readonly abort;
     constructor(deps: AnchorCompactorDeps);
-    /** The context size the 作战室's latest model call reported. */
+    /** The context size the 指挥中心's latest model call reported. */
     sample(tokens: number | undefined): void;
     /** History was just compacted (by this or by anything else): the old size no longer holds. */
     compacted(): void;
-    /** A turn of the 作战室 ended: compact soon if it has grown past the threshold. */
+    /** A turn of the 指挥中心 ended: compact soon if it has grown past the threshold. */
     turnEnded(): void;
     /** Stop any pending check and cancel a compaction in flight. */
     dispose(): void;

@@ -34,7 +34,7 @@
  *
  * There is no human acceptance step: a worker or manager that ends normally is
  * recorded as `done` and its report flows back up the chain (worker -> manager ->
- * the 作战室 anchor conversation, which relays it to the user).
+ * the 指挥中心 anchor conversation, which relays it to the user).
  *
  * @module host-router
  */
@@ -168,9 +168,9 @@ function workerPrompt(partition, taskId, body, autoVerify, hostScripts) {
     return `${partitionBrief(partition, { verify: autoVerify, taskId, ...hostScripts === undefined ? {} : { hostScripts } })}\n\n---\n\nTask ${taskId}:\n${body}`;
 }
 /** Title of the router's chat-facing anchor Session. */
-const ANCHOR_TITLE = '作战室';
+const ANCHOR_TITLE = '指挥中心';
 /**
- * Standing instructions of the anchor ("作战室") Session: a dispatcher that
+ * Standing instructions of the anchor ("指挥中心") Session: a dispatcher that
  * chats with the human, hands work to partitions, and relays the reports.
  */
 function anchorInstructions(partitions) {
@@ -617,7 +617,7 @@ export async function apply(ctx, config) {
      * the list with one root Agent per click.
      */
     /**
-     * The router's chat-facing anchor Session, titled "作战室".
+     * The router's chat-facing anchor Session, titled "指挥中心".
      *
      * It is an ordinary root Session the user can open in the Sidebar and talk
      * to; panel demands are posted into it as user messages, it dispatches with
@@ -627,10 +627,14 @@ export async function apply(ctx, config) {
      */
     const anchorFile = join(boardDir, 'anchor.json');
     /** The anchor's session id: read from disk, or minted on first creation. */
-    let anchorSessionId = await readFile(anchorFile, 'utf8')
-        .then(text => JSON.parse(text).sessionId)
-        .then(id => (typeof id === 'string' && id !== '' ? id : undefined))
+    const anchorSaved = await readFile(anchorFile, 'utf8')
+        .then(text => JSON.parse(text))
         .catch(() => undefined);
+    let anchorSessionId = typeof anchorSaved?.sessionId === 'string' && anchorSaved.sessionId !== ''
+        ? anchorSaved.sessionId
+        : undefined;
+    /** Whether the persisted anchor still carries an older title (e.g. 「作战室」) and needs renaming once. */
+    let anchorRetitle = anchorSessionId !== undefined && anchorSaved?.title !== ANCHOR_TITLE;
     let anchorPending;
     /** Agents (by object) that already carry the dispatcher instructions. */
     const instructed = new WeakSet();
@@ -668,6 +672,24 @@ export async function apply(ctx, config) {
         await writeFile(anchorFile, JSON.stringify({ sessionId, title: ANCHOR_TITLE, at: new Date().toISOString() }, undefined, 2), 'utf8')
             .catch((error) => { ctx.logger.warn(`router: could not persist ${anchorFile}: ${String(error)}`); });
     };
+    /** Give the anchor Session its title (on creation, and once for one persisted under an older name). */
+    const titleAnchor = (agent) => {
+        const titles = ctx.get('sessionTitle');
+        try {
+            titles?.rename?.(agent.session, ANCHOR_TITLE);
+        }
+        catch (error) {
+            ctx.logger.warn(`router: could not title the anchor session: ${String(error)}`);
+        }
+    };
+    /** A resumed anchor saved under an older title: rename it to {@link ANCHOR_TITLE} and remember that. */
+    const retitleResumed = (agent) => {
+        if (!anchorRetitle || anchorSessionId === undefined)
+            return;
+        anchorRetitle = false;
+        titleAnchor(agent);
+        void persistAnchor(anchorSessionId);
+    };
     const ensureAnchor = async (_cwd) => {
         const agents = ctx.get('agents');
         const create = agents?.create;
@@ -677,6 +699,7 @@ export async function apply(ctx, config) {
             const live = agents.get(anchorSessionId);
             if (live !== undefined) {
                 instructAnchor(live);
+                retitleResumed(live);
                 return live;
             }
         }
@@ -715,6 +738,7 @@ export async function apply(ctx, config) {
                         });
                         ctx.effect(() => () => { void handle.dispose(); }, 'router: anchor agent');
                         instructAnchor(handle.agent);
+                        retitleResumed(handle.agent);
                         ctx.logger.info(`router: resumed anchor session ${anchorSessionId}`);
                         return handle.agent;
                     }
@@ -740,13 +764,7 @@ export async function apply(ctx, config) {
                 ctx.effect(() => () => { void handle.dispose(); }, 'router: anchor agent');
                 instructAnchor(handle.agent);
                 await persistAnchor(sessionId);
-                const titles = ctx.get('sessionTitle');
-                try {
-                    titles?.rename?.(handle.agent.session, ANCHOR_TITLE);
-                }
-                catch (error) {
-                    ctx.logger.warn(`router: could not title the anchor session: ${String(error)}`);
-                }
+                titleAnchor(handle.agent);
                 ctx.logger.info(`router: created anchor session ${sessionId}`);
                 return handle.agent;
             }
@@ -875,7 +893,7 @@ export async function apply(ctx, config) {
     };
     // A worker that stopped moving (a hung command, a loop it cannot leave) used to
     // stay "running" in silence. Its log tells: no event for STALL_MS means one
-    // notice, which the 作战室 asks the human about. One per silence: the row has to
+    // notice, which the 指挥中心 asks the human about. One per silence: the row has to
     // move again before it can be reported a second time.
     const STALL_MS = Math.max(0, config.stallNoticeMinutes ?? 20) * 60_000;
     const stallSaid = new Map();
@@ -1283,7 +1301,7 @@ export async function apply(ctx, config) {
     // The pump starts a queued row only when its order allows (order.ts). Anything
     // that can unblock a row — a worker settling, a log fold that closed a resumed
     // row, a human retry — ends in `afterChange`, which re-drives every partition,
-    // wakes suspended rows whose prerequisites finished, and tells the 作战室 how
+    // wakes suspended rows whose prerequisites finished, and tells the 指挥中心 how
     // the request is doing.
     const READY = { kind: 'ready' };
     /** Whether one queued row may start now. A human `resume` sets `ignoreOrder`. */
@@ -1335,7 +1353,7 @@ export async function apply(ctx, config) {
             return;
         const agent = liveAgent(anchorSessionId) ?? await ensureAnchor().catch(() => undefined);
         if (agent === undefined || typeof agent.followup !== 'function') {
-            // No 作战室 right now: progress can go, but a question waits for the next try.
+            // No 指挥中心 right now: progress can go, but a question waits for the next try.
             const asks = pendingNotices.filter(isAskLine);
             pendingNotices.length = 0;
             if (asks.length > 0) {
@@ -1374,7 +1392,7 @@ export async function apply(ctx, config) {
         }
     };
     /**
-     * Queue one line for the 作战室 and the panel's notice list.
+     * Queue one line for the 指挥中心 and the panel's notice list.
      * @param text - one sentence for a person.
      * @param about - the row it is about; its request's progress is appended.
      */
@@ -1391,14 +1409,14 @@ export async function apply(ctx, config) {
     ctx.effect(() => () => { if (noticeTimer !== undefined)
         clearTimeout(noticeTimer); }, 'host-router: notice timer');
     /**
-     * After the 作战室's history is compacted (automatically past the threshold, or by
+     * After the 指挥中心's history is compacted (automatically past the threshold, or by
      * `/compact`), put what is still open back in front of it: the board's unfinished rows
      * and the questions still waiting on the human ({@link compactStateText}). The message is
      * injected for the next step without waking the loop, so it costs no extra turn; a state
      * message still waiting from an earlier compaction is replaced, not added to.
      */
     /**
-     * The 作战室's own size limit ({@link AnchorCompactor}): DSH compacts automatically only
+     * The 指挥中心's own size limit ({@link AnchorCompactor}): DSH compacts automatically only
      * near the model's window (the setting lives in the agent preset, out of a profile's
      * reach in web mode), so the router compacts the anchor at `anchorCompactTokens`.
      */
@@ -1426,7 +1444,7 @@ export async function apply(ctx, config) {
         },
         log: ctx.logger,
     });
-    ctx.effect(() => () => compactor.dispose(), 'host-router: 作战室 compaction');
+    ctx.effect(() => () => compactor.dispose(), 'host-router: 指挥中心 compaction');
     ctx.on('session/event', ((session, event) => {
         if (anchorSessionId === undefined || session?.id !== anchorSessionId || event === undefined)
             return;
@@ -1463,10 +1481,10 @@ export async function apply(ctx, config) {
                     agent.inject(message);
                 else
                     agent.followup?.(message);
-                ctx.logger.info('host-router: 作战室 compacted; open tasks and questions re-posted');
+                ctx.logger.info('host-router: 指挥中心 compacted; open tasks and questions re-posted');
             }
             catch (error) {
-                ctx.logger.warn(`host-router: could not re-post the 作战室 state after compaction: ${String(error)}`);
+                ctx.logger.warn(`host-router: could not re-post the 指挥中心 state after compaction: ${String(error)}`);
             }
         });
     }));
@@ -1713,7 +1731,7 @@ export async function apply(ctx, config) {
     // with a caller that has no agent behind it: a browser. Where a tool call may
     // assume a live agent, these must not.
     /**
-     * Post demand texts from the panel into the anchor ("作战室") conversation.
+     * Post demand texts from the panel into the anchor ("指挥中心") conversation.
      *
      * The panel no longer routes or enqueues anything itself: each text becomes
      * one user message in the anchor Session, exactly as if the user had typed it
@@ -1727,7 +1745,7 @@ export async function apply(ctx, config) {
             return { accepted: 0, routed: [] };
         const agent = await ensureAnchor();
         if (agent === undefined || typeof agent.followup !== 'function') {
-            throw new BridgeError(503, 'unavailable', 'the 作战室 anchor session could not be started');
+            throw new BridgeError(503, 'unavailable', 'the 指挥中心 anchor session could not be started');
         }
         const text = lines.join('\n');
         agent.followup(userMessage(text));
@@ -1741,7 +1759,7 @@ export async function apply(ctx, config) {
     const anchorSession = async () => {
         const agent = await ensureAnchor();
         if (agent === undefined)
-            throw new BridgeError(503, 'unavailable', 'the 作战室 anchor session could not be started');
+            throw new BridgeError(503, 'unavailable', 'the 指挥中心 anchor session could not be started');
         return { sessionId: agent.id, title: ANCHOR_TITLE };
     };
     /**
@@ -1787,7 +1805,7 @@ export async function apply(ctx, config) {
     /**
      * Run one `task_control` action from the router panel. The request has no
      * calling agent, so `resume` delivers through the row's dispatcher, the last
-     * caller, or the 作战室 anchor, in that order (the boot-resume path uses the anchor too).
+     * caller, or the 指挥中心 anchor, in that order (the boot-resume path uses the anchor too).
      */
     const controlFromPanel = async (taskId, action, value, extra = {}) => {
         if (!PANEL_ACTIONS.has(action)) {
@@ -1816,7 +1834,7 @@ export async function apply(ctx, config) {
         if (action === 'resume') {
             agent = liveAgent(task.dispatchFrom) ?? lastCaller ?? await ensureAnchor().catch(() => undefined);
             if (agent === undefined) {
-                throw new BridgeError(503, 'unavailable', `no live agent can deliver the resume of ${task.id} (dispatcher ${task.dispatchFrom ?? '-'} is gone and no 作战室 anchor is available)`);
+                throw new BridgeError(503, 'unavailable', `no live agent can deliver the resume of ${task.id} (dispatcher ${task.dispatchFrom ?? '-'} is gone and no 指挥中心 anchor is available)`);
             }
         }
         const out = await taskControl({ task_id: task.id, action, ...value === undefined ? {} : { value }, by: 'human' }, { ...agent === undefined ? {} : { agent }, signal: AbortSignal.timeout(60_000) });
@@ -2380,7 +2398,7 @@ export async function apply(ctx, config) {
                 if (wasInFlight)
                     await pump(partition.name, exec.agent ?? lastCaller).catch(() => { });
                 // A manager or worker that stops for a decision only reaches the human
-                // through the 作战室: say so there, or the question sits unseen on the board.
+                // through the 指挥中心: say so there, or the question sits unseen on the board.
                 if (args.by !== 'human')
                     notice(`任务 ${updated.id}（${updated.subject}）需要你决定：${(updated.resumeNote ?? '').slice(0, 300) || '（没写原因）'}。已暂停，回答后用 task_control resume 把决定带回去。`, updated);
                 return {
@@ -3381,7 +3399,7 @@ export async function apply(ctx, config) {
         snapshot: (_request) => publishSnapshot(),
         task: async (taskId) => (await publishSnapshot()).tasks.find(task => task.id === taskId),
         snapshotPath,
-        /** One line for the 作战室 (coalesced into 【进度提醒】) and the panel's notice list: e.g. cloud task news from dsh-agent-hub. */
+        /** One line for the 指挥中心 (coalesced into 【进度提醒】) and the panel's notice list: e.g. cloud task news from dsh-agent-hub. */
         notice: (text) => {
             if (typeof text === 'string' && text.trim() !== '')
                 notice(text.trim().slice(0, 500));

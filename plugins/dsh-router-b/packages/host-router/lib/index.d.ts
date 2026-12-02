@@ -34,7 +34,7 @@
  *
  * There is no human acceptance step: a worker or manager that ends normally is
  * recorded as `done` and its report flows back up the chain (worker -> manager ->
- * the 作战室 anchor conversation, which relays it to the user).
+ * the 指挥中心 anchor conversation, which relays it to the user).
  *
  * @module host-router
  */
