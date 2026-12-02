@@ -9,7 +9,7 @@
 ## 一、整体链路
 
 ```
-你（面板 / 作战室对话）
+你（面板 / 指挥中心对话）
    │  发需求
    ▼
 routing（route_task）──► manager（每个工作区一个，默认最强模型）
@@ -164,7 +164,7 @@ routing（route_task）──► manager（每个工作区一个，默认最强�
 | 2 | `ctx.subagents.startActivation / sendMessage / cancel` | `dispatch.ts`；改派、批量重试复用 | 派发、改派、重试失败 | 面板改派一条任务看新行是否进入运行 |
 | 3 | `ctx.get('sessionQuery').readSession` | `snapshot.ts`、`memory.ts`、**`live.ts`（实时输出）** | 清单、记忆、实时输出为空 | 打开一条运行中任务的「输出」 |
 | 4 | `ctx.inject(['webServer'])` + `register(route)` | `bridge.ts` 全部 `/api/router/*` | 面板退回“示例数据”，确认卡不出现 | `GET /api/router/approvals` 返回 JSON |
-| 5 | `ctx.on('agent/created')` | 作战室锚点 | 作战室对话不认领 | 看 `seams.json` |
+| 5 | `ctx.on('agent/created')` | 指挥中心锚点 | 指挥中心对话不认领 | 看 `seams.json` |
 | 6 | client：`ctx.slots`、`layout.selectPanel`、`sidebar.panellist`、`ctx.locale.register` | `client/index.ts` | 面板或文案不出现 | 打开页面看右栏与左栏 |
 | 7 | 外壳暗色标记 `body[data-ds-dark-theme]` | `theme.tsx`（只在“跟随系统”时读） | 跟随系统时不随外壳切换（手动选择不受影响） | 切外壳主题看面板是否跟着变 |
 | 8 | 可选：`sandboxPolicy.registerWritableRoot`、`credentials`、`agents` | 派发与 API Key 面板 | 有就用，没有不影响主流程 | `seams.json` 中对应项 |
@@ -208,7 +208,7 @@ routing（route_task）──► manager（每个工作区一个，默认最强�
 不属于任何工作区的小活（改电脑配置、跑 git 命令、装工具、查端口/进程/磁盘）不必走「路由 → manager → worker」整条链，也不该占工作区的名额。
 
 - **内置分区 `quick`**（面板显示「快任务」）：默认开启，根目录默认是家目录。配置在路由插件的 `quick` 键：`quick: false` 关掉；`quick: { root, workers, description, outlets }` 改根目录、并发（默认 2）、描述、出口策略。用户自己声明了叫 `quick` 的分区时，以用户的为准。
-- **路由规则**：作战室规则 2e 告诉路由：工作区外的小活发一条 `route_task`，`partition: quick`；纯问答仍按规则 1 直接回答。路由发出去立刻回「已派出」，结果回来再转告。
+- **路由规则**：指挥中心规则 2e 告诉路由：工作区外的小活发一条 `route_task`，`partition: quick`；纯问答仍按规则 1 直接回答。路由发出去立刻回「已派出」，结果回来再转告。
 - **怎么跑**：没有 manager，直接一个 worker；强制用「初级」档（快模型），除非调用方显式指定档位。worker 的说明书是精简版（`config.ts` 的 `quickBrief`）：不写 todo、不建分支、不改工作区项目代码、危险命令一律走 `ops_run`（会生成确认卡）、答复两到五行。
 - **名额**：快任务有自己的 `workers` 名额，不计入全局 `maxWorkers`，所以工作区里长任务排满时，快任务照样马上开始。
 - **面板**：看板和工作区页单独一组「快任务」；它没有自己的文件（根目录是家目录，面板不浏览），启动自检也不报「include 为空」「嵌套」。
@@ -230,7 +230,7 @@ routing（route_task）──► manager（每个工作区一个，默认最强�
 5. **插件 HTTP 接口不登录就能调用**（见第二节末尾）；四个插件都已加登录检查，实测未登录一律 401。
 6. DSH 会在派给 worker 的说明后面直接接一句收尾语，没有换行，命令和那句话粘在一起被执行；已在说明末尾补空行。
 7. 改派过的任务还能被「重试 / 继续」，同一件事会做两遍；现在会拒绝并提示去操作新的那一行。
-8. manager 中途结束一轮又被叫醒时，DSH 会给作战室发「子任务已结束」通知，路由容易误报完成；作战室规则 9 要求先查 `task_board` 再汇报。
+8. manager 中途结束一轮又被叫醒时，DSH 会给指挥中心发「子任务已结束」通知，路由容易误报完成；指挥中心规则 9 要求先查 `task_board` 再汇报。
 
 **环境注意（不是插件的问题）**：DSH 给 agent 的 shell 去掉名字里带 `KEY` / `TOKEN` / `SECRET` / `PASSWORD` 的环境变量。如果启动 DSH 的进程设置了 `GIT_CONFIG_COUNT` + `GIT_CONFIG_KEY_n`，`KEY_n` 会被去掉而 `COUNT` 留着，worker 里所有 git 命令都会报 `missing config key GIT_CONFIG_KEY_0`。启动 DSH 前别设这组变量（改用 `git config --global`）。
 
@@ -262,7 +262,7 @@ routing（route_task）──► manager（每个工作区一个，默认最强�
 
 - 本机派的任务（路由 → 分区 worker）实时上云：`local_<profile>_<rowId>`，阶段、会话记录（含工具输出）、结果都在 hub 上，状态和路由的验收结论一致。
 - 调度台和 hub 看到的是同一份账：本机任务挂在「DSH 分区」这一组里，外部 agent 按 profile 分组。
-- 外部 agent 的开始、每一步、要你回答、完成、失败都变成作战室里的【进度提醒】，失败带原因；自己这台 DSH 的任务不再被当成「另一台 DSH」重复提醒。
+- 外部 agent 的开始、每一步、要你回答、完成、失败都变成指挥中心里的【进度提醒】，失败带原因；自己这台 DSH 的任务不再被当成「另一台 DSH」重复提醒。
 - 断网补传：hub 停着时派的本机任务做完后，hub 一起来就补传上去（会话 11 条、结果齐全）。
 - 过期：完成 12 小时后、失败 2 天后进「历史」（默认不显示，`history=include / only` 能看到）；3 天没心跳的 agent 算休眠，收在「已停用」里；7 天以上的任务压缩进 `archive/`，不会被同步再传回来。
 - 没有在线 worker 的任务 DSH 立刻自己接（兜底列表写明原因）。
@@ -280,9 +280,9 @@ routing（route_task）──► manager（每个工作区一个，默认最强�
 
 ## 十三、信箱真机实测（DSH 0.2.2-rc.5，2026-11-26）
 
-同一个控制方下两台 DSH：`web`（真实 DSH，带作战室和假模型）和 `cloud`（脚本模拟）。各自派活给同一个 worker，再各派一条没人能接的 `pool:media`。
+同一个控制方下两台 DSH：`web`（真实 DSH，带指挥中心和假模型）和 `cloud`（脚本模拟）。各自派活给同一个 worker，再各派一条没人能接的 `pool:media`。
 
-- `web` 的作战室只收到自己发布的任务：「更新首页文案」完成（带总结和产出 `copy.md`）、「转码视频」没人接需要你决定、「补一个单测」退回队列后第 2 次完成。`cloud` 发布的「清理旧日志」「压缩图片」一条都没进来。
+- `web` 的指挥中心只收到自己发布的任务：「更新首页文案」完成（带总结和产出 `copy.md`）、「转码视频」没人接需要你决定、「补一个单测」退回队列后第 2 次完成。`cloud` 发布的「清理旧日志」「压缩图片」一条都没进来。
 - 完成提醒里是完整总结，不再是一句截断的话；同一个任务的同一次执行只提醒一次。
 - `web` 去接 `cloud` 的兜底任务被拒（403 `not-publisher`）；两边的 `fallback_list` 只列自己的新任务（老任务没有 `reply_to`，两边都能看到）。
 - 「补一个单测」租约过期重排后，旧那次的结果被拒（409 `stale-attempt`），新那次的结果被采用。Python 客户端带 `attempt` 交结果，同样对的收、错的拒。
@@ -291,33 +291,33 @@ routing（route_task）──► manager（每个工作区一个，默认最强�
 
 **没测的**：真实模型拿到「没人接，需要你决定」后会不会去 `fallback_take`；真的两台机器各跑一个 DSH。
 
-## 十四、作战室自动压缩（DSH 0.2.2-rc.5，2026-11-26）
+## 十四、指挥中心自动压缩（DSH 0.2.2-rc.5，2026-11-26）
 
 **为什么插件自己压。** DSH 的自动压缩（`dsh-compaction-basic`）在 `min(窗口×thresholdRatio, 窗口−maxTokens−65536)` 触发。DeepSeek v4.1 flash 窗口 100 万、输出上限 38.4 万，算下来约 55 万才压。网页模式下压缩挂在 agent 预设（`preset-standard` 的 `compaction` 组）里，profile 里加的宿主行不生效（真机验证：一次都没触发）；要改只能整段重写预设的插件清单，以后升级容易冲突。
 
-**怎么做。** 路由插件监听作战室会话的事件：`assistant/message` 记下这次请求的上下文大小（`inputTokens + cacheReadTokens + cacheWriteTokens`，和 DSH 的 token-meter 同一个算法），`turn/end` 时若超过 `anchorCompactTokens`（默认 300000），就等作战室空闲后调用它自己预设里的压缩服务 `compactNow`（与 `/compact` 同一个调用）。正在干活时 DSH 会拒绝（busy），插件稍后再试；压缩失败则 10 分钟内不再试，免得每轮都去叫一次总结模型。
+**怎么做。** 路由插件监听指挥中心会话的事件：`assistant/message` 记下这次请求的上下文大小（`inputTokens + cacheReadTokens + cacheWriteTokens`，和 DSH 的 token-meter 同一个算法），`turn/end` 时若超过 `anchorCompactTokens`（默认 300000），就等指挥中心空闲后调用它自己预设里的压缩服务 `compactNow`（与 `/compact` 同一个调用）。正在干活时 DSH 会拒绝（busy），插件稍后再试；压缩失败则 10 分钟内不再试，免得每轮都去叫一次总结模型。
 
-**压完补什么。** 不管是谁触发的压缩（插件、DSH 自己、`/compact`），`compaction/end` 之后插件往作战室塞一条【作战室状态】（不唤醒、不多占一轮）：本机看板上没结束的任务，以及 【进度提醒】里问过用户、还没被「完成 / 已取消」关掉的问题（同一件事只留最新一问，48 小时后过期，只记本次启动以来的）。还没被读走的旧状态消息会被替换，不会堆起来。
+**压完补什么。** 不管是谁触发的压缩（插件、DSH 自己、`/compact`），`compaction/end` 之后插件往指挥中心塞一条【指挥中心状态】（不唤醒、不多占一轮）：本机看板上没结束的任务，以及 【进度提醒】里问过用户、还没被「完成 / 已取消」关掉的问题（同一件事只留最新一问，48 小时后过期，只记本次启动以来的）。还没被读走的旧状态消息会被替换，不会堆起来。
 
 **真机实测**（门槛临时设成 20000，假模型按真实格式报 usage）：
 
-| 轮次 | 作战室上下文（token） | 发生了什么 |
+| 轮次 | 指挥中心上下文（token） | 发生了什么 |
 |---|---|---|
 | 31 | 28449 | 超过门槛，这一轮结束后插件压缩（`compaction/start → summary → end`，`turn: null` 即空闲时手动压） |
-| 32 | 18352 | 下一次请求带上【作战室状态】：看板上等你决定的 t…-004 |
+| 32 | 18352 | 下一次请求带上【指挥中心状态】：看板上等你决定的 t…-004 |
 | 35 | 20506 | 又塞了两段长文字，再次超过 → 再压 |
 | 36 | 20366 | 第二段长文字跟着进来，仍超过 → 第三次压 |
-| 37 | 18429 | 这次的【作战室状态】多了一条云端 worker 问的「字段名定了吗：v1 还是 v2？」 |
+| 37 | 18429 | 这次的【指挥中心状态】多了一条云端 worker 问的「字段名定了吗：v1 还是 v2？」 |
 
 压到门槛以下后不再重复触发；没超过的轮次不压。
 
 ## 十五、任务全生命周期（DSH 0.2.2-rc.5，2026-11-26）
 
-一套阶段贯穿 hub、作战室和调度台：排队 → 已领 → 运行 / 卡住 → 等你回答 → 完成 / 失败 / 取消；送达作战室、收起、超时是不改阶段的标记。协议见 docs/DSH-HUB-PROTOCOL-v2.md 第 12 节。
+一套阶段贯穿 hub、指挥中心和调度台：排队 → 已领 → 运行 / 卡住 → 等你回答 → 完成 / 失败 / 取消；送达指挥中心、收起、超时是不改阶段的标记。协议见 docs/DSH-HUB-PROTOCOL-v2.md 第 12 节。
 
 | 件 | 做了什么 |
 |---|---|
-| 问答闭环 | worker 交回问题 → `waiting_input`（不算失败）；作战室提示「回答：task_answer id」；回答后任务回到原 worker，领任务时带 `answers`。边做边问的，回答在下一次进度 / 心跳回复里交给它，Quick 侧落到 `answers.jsonl` |
+| 问答闭环 | worker 交回问题 → `waiting_input`（不算失败）；指挥中心提示「回答：task_answer id」；回答后任务回到原 worker，领任务时带 `answers`。边做边问的，回答在下一次进度 / 心跳回复里交给它，Quick 侧落到 `answers.jsonl` |
 | 审计 | 每条事件带 `by`、`phase`，同时写 `audit/<年-月>.jsonl`；归档后的任务也能查时间线 |
 | 指标 | 按执行者：数量、失败率、问人比例、兜底、超时、排队 / 运行 p50 / p90（`task_metrics`、调度台「指标」） |
 | 超时 | hub.json `due` 或派任务时 `due_minutes` / `on_overdue`；提醒（让你决定）或收回改派 |
@@ -327,17 +327,17 @@ routing（route_task）──► manager（每个工作区一个，默认最强�
 
 | 场景 | 结果 |
 |---|---|
-| A 交回去问 | 任务 `waiting_input`；作战室「需要回答……（回答：task_answer …）」；`task_answer` 后 `life-b` 领不到（让给原 worker），`life-a` 领回时 `answers` 带着问答，完成；作战室依次收到「已把回答交回 worker」「完成」 |
-| B 边做边问 | 面板行阶段「等你回答」；作战室提示；从调度台接口回答（200）；下一次心跳带回答，再下一次不再带 |
-| G 不回答直接收起 | 任务 `cancelled`，作战室「已取消」 |
-| C 超时提醒 | 1 分钟后行上 `overdue: true`，作战室「超时（已 1 分钟，期限 1 分钟），需要你决定……」 |
-| D 超时改派 | 从 `life-a` 收回，`life-b` 领到；作战室「超时，已从原来的 worker 收回，重新排队给别的 worker」 |
+| A 交回去问 | 任务 `waiting_input`；指挥中心「需要回答……（回答：task_answer …）」；`task_answer` 后 `life-b` 领不到（让给原 worker），`life-a` 领回时 `answers` 带着问答，完成；指挥中心依次收到「已把回答交回 worker」「完成」 |
+| B 边做边问 | 面板行阶段「等你回答」；指挥中心提示；从调度台接口回答（200）；下一次心跳带回答，再下一次不再带 |
+| G 不回答直接收起 | 任务 `cancelled`，指挥中心「已取消」 |
+| C 超时提醒 | 1 分钟后行上 `overdue: true`，指挥中心「超时（已 1 分钟，期限 1 分钟），需要你决定……」 |
+| D 超时改派 | 从 `life-a` 收回，`life-b` 领到；指挥中心「超时，已从原来的 worker 收回，重新排队给别的 worker」 |
 | 时间线 / 审计 | A 的 8 条事件（创建 / 领取 / 提问 / 送达 / 回答 / 再领 / 完成 / 送达）各带执行人，审计文件里同样 8 行；`waiting_ms` 单独计 |
 | 指标 | `task_metrics` 和面板接口都按 worker 给出完成、问人比例、超时数 |
 | Python 客户端 | 进度里写 `needs_input` → 回答后 `answers.jsonl` 里出现 `{"question","answer","at"}` |
 | 调度台界面 | jsdom 里连真 DSH 渲染：等你回答的任务详情有回答框和生命周期块（排队 / 执行 / 等你回答 / 总耗时 / 期限 / 已送达） |
 
-实测里找到并修了两处：同一次读取里后面的进度会盖掉前面「需要你决定」的提醒（现在问题和决定先发，被回答 / 完成 / 取消后才不再发）；超时改派时作战室只看到「退回队列」（现在写明是超时收回）。
+实测里找到并修了两处：同一次读取里后面的进度会盖掉前面「需要你决定」的提醒（现在问题和决定先发，被回答 / 完成 / 取消后才不再发）；超时改派时指挥中心只看到「退回队列」（现在写明是超时收回）。
 
 ## 十六、带 MCP 的编程 agent 接入：本机 MCP 桥（DSH 0.2.2-rc.5，2026-11-27）
 
@@ -357,4 +357,4 @@ routing（route_task）──► manager（每个工作区一个，默认最强�
 
 没测到：Antigravity 本身（在用户机器上配 `mcp_config.json` 后才算真测）；经 Clash 代理连 hub（桥用的是 `agent_client.py` 同一套代理设置）。
 
-看到的一个现象：IDE 里的 agent 没人叫它时不会来领活，派给 `pool:code` 的任务在作战室会先提示「没人接」。这是预期行为，无人值守要靠定时叫醒 `agy -p`，放到流水线设计里。
+看到的一个现象：IDE 里的 agent 没人叫它时不会来领活，派给 `pool:code` 的任务在指挥中心会先提示「没人接」。这是预期行为，无人值守要靠定时叫醒 `agy -p`，放到流水线设计里。

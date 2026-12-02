@@ -45,7 +45,7 @@
  * worker's Session on click, the board is re-read when the refresh icon is used
  * and every 3 s while anything runs (checklists live in worker logs, not in the
  * board file), long groups fold behind 更多（还有 n 条） with 已显示 n/m beside the count, and the header's `+`
- * opens the war-room chat where demands are created.
+ * opens the command-center chat where demands are created.
  *
  * @module client-ui-router/compact-board
  */
@@ -1388,7 +1388,7 @@ export function CompactBoard({ controller, t, onOpenSession, onOpenWarRoom, onCl
     )
   }
 
-  /** The router's latest progress notices (the same lines the war room receives). */
+  /** The router's latest progress notices (the same lines the command center receives). */
   const noticeBlock = (list: readonly NoticeView[]) => {
     if (list.length === 0) return null
     const shown = list.slice(0, 5)

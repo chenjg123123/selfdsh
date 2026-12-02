@@ -18,7 +18,7 @@ var __copyProps = (to, from, except, desc) => {
 };
 var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
 
-// src/client/index.ts
+// packages/client-ui-agent-hub/src/client/index.ts
 var index_exports = {};
 __export(index_exports, {
   BADGE_POLL_MS: () => BADGE_POLL_MS,
@@ -31,14 +31,14 @@ __export(index_exports, {
 });
 module.exports = __toCommonJS(index_exports);
 
-// src/client/AgentHubPage.tsx
+// packages/client-ui-agent-hub/src/client/AgentHubPage.tsx
 var import_react = require("react");
 
-// src/client/contract.ts
+// packages/client-ui-agent-hub/src/client/contract.ts
 var TASK_STATUSES = ["pending", "accepted", "running", "waiting_input", "completed", "failed", "cancelled", "dead"];
 var AGENT_STATUSES = ["online", "pending", "offline", "left", "revoked"];
 
-// src/client/desk.ts
+// packages/client-ui-agent-hub/src/client/desk.ts
 var LANES = ["queued", "claimed", "running", "waiting", "ended"];
 var SELF_PREFIX = "dsh-self";
 function laneOf(task) {
@@ -85,6 +85,10 @@ function agentGroups(agents) {
   const groups = [...live.entries()].map(([id, slot]) => ({ key: id.slice(id.indexOf(":") + 1), kind: slot.kind, agents: slot.agents })).sort((a, b) => rank[a.kind] - rank[b.kind] || a.key.localeCompare(b.key));
   return { groups, dormant };
 }
+function waitingForExecutor(task) {
+  if (task.origin?.kind !== "local") return false;
+  return task.status === "pending" || task.quiet === true;
+}
 function selfParts(id) {
   const parts = id.split("/");
   if (parts[0] !== SELF_PREFIX) return {};
@@ -100,7 +104,17 @@ function selfWorkers(tasks) {
   const out = /* @__PURE__ */ new Map();
   for (const [id, held] of [...byId.entries()].sort(([a], [b]) => a.localeCompare(b))) {
     const { profile, partition } = selfParts(id);
-    const worker = { id, profile: profile ?? held[0]?.dsh_profile, partition, tasks: held, quiet: held.filter((task) => task.quiet === true).length };
+    const waiting = held.filter((task) => waitingForExecutor(task));
+    const busy = held.filter((task) => !waitingForExecutor(task) && (task.status === "accepted" || task.status === "running"));
+    const worker = {
+      id,
+      profile: profile ?? held[0]?.dsh_profile,
+      partition,
+      tasks: held,
+      busy: busy.length,
+      waiting: waiting.length,
+      quiet: held.filter((task) => task.quiet === true).length
+    };
     const key = worker.profile ?? "";
     out.set(key, [...out.get(key) ?? [], worker]);
   }
@@ -155,7 +169,7 @@ function percentOf(rate) {
   return rate === void 0 || !Number.isFinite(rate) ? void 0 : `${Math.round(rate * 100)}%`;
 }
 
-// src/client/format.ts
+// packages/client-ui-agent-hub/src/client/format.ts
 function ageMs(iso, now = Date.now()) {
   if (iso === void 0) return void 0;
   const at = Date.parse(iso);
@@ -254,7 +268,7 @@ function bytes(value) {
   return `${(value / 1024 / 1024).toFixed(1)} MB`;
 }
 
-// src/client/HubIcon.tsx
+// packages/client-ui-agent-hub/src/client/HubIcon.tsx
 var import_jsx_runtime = require("react/jsx-runtime");
 function HubIcon({ size = 18, active = false }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("svg", { width: size, height: size, viewBox: "0 0 18 18", fill: "none", "aria-hidden": "true", style: { opacity: active ? 1 : 0.72 }, children: [
@@ -266,7 +280,7 @@ function HubIcon({ size = 18, active = false }) {
   ] });
 }
 
-// src/client/source.ts
+// packages/client-ui-agent-hub/src/client/source.ts
 var ADMIN_BASE = "/api/agent-hub/admin";
 var SourceError = class extends Error {
   status;
@@ -372,7 +386,7 @@ async function answerTask(taskId, answer) {
   return body.task;
 }
 
-// src/client/AgentHubPage.tsx
+// packages/client-ui-agent-hub/src/client/AgentHubPage.tsx
 var import_jsx_runtime2 = require("react/jsx-runtime");
 var REFRESH_MS = 1e4;
 var EMPTY = { overview: {}, agents: {}, tasks: {}, requests: {}, refreshing: false, first: true };
@@ -647,7 +661,7 @@ function AgentItem({ agent, titles, now, t, onTask }) {
 }
 function SelfItem({ worker, t, onTask }) {
   const meta = [
-    t("self.busy", { n: worker.tasks.length }),
+    t("self.busy", { n: worker.busy }),
     worker.quiet > 0 ? t("self.quiet", { n: worker.quiet }) : void 0
   ].filter(present);
   return /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("li", { className: "dah-item", "data-kind": "self", children: /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-item-row", children: [
@@ -1882,7 +1896,7 @@ function AgentHubPage({ t, embedded = false, onOverview }) {
   ] }) });
 }
 
-// src/client/board-tabs.ts
+// packages/client-ui-agent-hub/src/client/board-tabs.ts
 var REGISTRY_KEY = "__dshRouterBoardTabs__";
 var REGISTRY_VERSION = 1;
 function guard(read, fallback) {
@@ -2017,7 +2031,7 @@ function boardTabs() {
   return created;
 }
 
-// src/client/locales.ts
+// packages/client-ui-agent-hub/src/client/locales.ts
 var NS = "agentHub";
 var zh = {
   "page.title": "Agent \u8C03\u5EA6",
@@ -2231,7 +2245,7 @@ var zh = {
   "answer.busy": "\u53D1\u9001\u4E2D\u2026",
   "answer.failed": "\u6CA1\u53D1\u51FA\u53BB\uFF1A{error}",
   "answer.done": "\u5DF2\u4EA4\u56DE\uFF0Cworker \u4F1A\u5E26\u7740\u56DE\u7B54\u63A5\u7740\u505A",
-  "answer.local": "\u8FD9\u662F DSH \u672C\u5730\u4EFB\u52A1\uFF1A\u5728\u5B83\u7684\u4F5C\u6218\u5BA4\u91CC\u56DE\u7B54",
+  "answer.local": "\u8FD9\u662F DSH \u672C\u5730\u4EFB\u52A1\uFF1A\u5728\u5B83\u7684\u6307\u6325\u4E2D\u5FC3\u91CC\u56DE\u7B54",
   "answers.title": "\u95EE\u7B54\u8BB0\u5F55",
   "life.title": "\u751F\u547D\u5468\u671F",
   "life.phase": "\u9636\u6BB5",
@@ -2498,7 +2512,7 @@ var en = {
   "answer.busy": "Sending\u2026",
   "answer.failed": "Not sent: {error}",
   "answer.done": "Sent: the worker carries on with your answer",
-  "answer.local": "A DSH local task: answer it in its \u4F5C\u6218\u5BA4",
+  "answer.local": "A DSH local task: answer it in its command center",
   "answers.title": "Questions and answers",
   "life.title": "Lifecycle",
   "life.phase": "Phase",
@@ -2556,7 +2570,7 @@ var en = {
 };
 var DICTIONARIES = { zh: { ...zh }, en: { ...en } };
 
-// src/client/styles.ts
+// packages/client-ui-agent-hub/src/client/styles.ts
 var STYLE_KEY = "dsh-client-ui-agent-hub/AgentHubPage.css";
 var AGENT_HUB_CSS = `
 .dah-page {
@@ -2930,7 +2944,7 @@ function installStyles() {
   document.head.appendChild(tag);
 }
 
-// src/client/index.ts
+// packages/client-ui-agent-hub/src/client/index.ts
 var PANEL_ID = "agent-hub/page";
 var BOARD_TAB_ID = "agent-hub";
 var BOARD_TAB_ORDER = -100;

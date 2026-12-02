@@ -175,7 +175,7 @@ Copy-Item "$bak\*" "C:\Users\<你>\.dsh\profiles\desktop\" -Force
 - 面板：右侧任务板「已挂起 · 等前置」分组；运行中/排队的行悬停有「挂起」，失败的行有「重试」。
 
 ### 进度提醒
-- 任务开始、完成、挂起、唤醒时，路由器把合并后的【进度提醒】发到作战室，作战室用一两句话转述。配置：`progressNotices`（默认 true）、`progressNoticeDelayMs`（默认 3000，合并窗口）。
+- 任务开始、完成、挂起、唤醒时，路由器把合并后的【进度提醒】发到指挥中心，指挥中心用一两句话转述。配置：`progressNotices`（默认 true）、`progressNoticeDelayMs`（默认 3000，合并窗口）。
 - 快照里新增 `groups`（每个需求的完成进度）和 `notices`（最近的提醒），任务板顶部显示整体进度条，底部显示最近提醒。
 
 ### 工作区
@@ -190,7 +190,7 @@ Copy-Item "$bak\*" "C:\Users\<你>\.dsh\profiles\desktop\" -Force
 
 整体方案和后续分期见 [ROADMAP.md](./ROADMAP.md)。本期改动：
 
-- **路由快速转发**：作战室只识别分区，用户原话加上下文按分区各发一条 `route_task`，跨分区用 `depends_on`。只有标「无 manager」的分区由路由自己拆。
+- **路由快速转发**：指挥中心只识别分区，用户原话加上下文按分区各发一条 `route_task`，跨分区用 `depends_on`。只有标「无 manager」的分区由路由自己拆。
 - **分区记忆**（`host-router/src/memory.ts`，存于 `<boardDir>/memory/<分区>.json`）：常驻笔记（最多 80 条）和工作日志（最多 300 条）。任务结束时自动记录，首次启动时用已结束的任务回填。每次派 manager 都把「本分区记得什么」注入提示词。
 - **manager 新工具**：`session_list`、`session_read`（只读本路由派出的 session）、`partition_memory`（read / note / forget）。
 - **manager 模型**：`tiers.json` 新增 `manager` 字段，默认 `strongest`。取值顺序：面板指定的模型 → 已保存的「高级」档（用最高推理档）→ 运行时可用模型里按名字最强的一个（opus/ultra/max/pro/reasoner/thinking/r1/large，其次比版本号、推理档数）→ 跟随默认模型。实际用的模型写在任务行的 `tierReason` 里，面板「模型档位」的 Manager 一行也会显示。

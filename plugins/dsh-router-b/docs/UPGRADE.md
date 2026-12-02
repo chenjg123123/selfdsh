@@ -19,7 +19,7 @@ dsh-router-b/
 │   └── install.mjs         一条命令装进任意 profile（幂等）
 ├── packages/
 │   ├── host-router/        宿主：分区、看板、派发、结算、HTTP 桥
-│   └── client-ui-router/   浏览器：右栏任务面板 + 作战室主面板 + 品牌
+│   └── client-ui-router/   浏览器：右栏任务面板 + 指挥中心主面板 + 品牌
 └── docs/
 ```
 

@@ -136,7 +136,7 @@ interface SidebarRightLoose {
 let anchorId: string | undefined
 
 /**
- * Open the 作战室 Session.
+ * Open the 指挥中心 Session.
  * @param ctx - client context.
  * @returns true once the open was issued.
  */
@@ -299,7 +299,7 @@ function applyInner(ctx: ClientContext): void {
 
   // --- war room ---------------------------------------------------------------
 
-  // The 作战室 is an ordinary Session (the Host's anchor); the main column shows
+  // The 指挥中心 is an ordinary Session (the Host's anchor); the main column shows
   // it through the native conversation. The `main` panel below is only the
   // target of the Sidebar row: it opens that Session and gets out of the way.
   ctx.slots.inject('main', () => ctx.slots.register({
@@ -328,7 +328,7 @@ function applyInner(ctx: ClientContext): void {
     order: -110,
   }, ModelTiers))
 
-  // Land on the 作战室 once per page load. Opening a Session before the
+  // Land on the 指挥中心 once per page load. Opening a Session before the
   // Workspace restoration runs makes that restoration stand down, so this
   // decides the first screen and nothing after it.
   ctx.effect(() => {

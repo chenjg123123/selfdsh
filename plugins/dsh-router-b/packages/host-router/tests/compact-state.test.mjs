@@ -1,4 +1,4 @@
-// 【作战室状态】: what is still open, re-posted after the 作战室's history is compacted.
+// 【指挥中心状态】: what is still open, re-posted after the 指挥中心's history is compacted.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
@@ -51,6 +51,8 @@ test('isStateMessage recognises the router\'s own state message only', () => {
   const msg = text => ({ id: 'm', role: 'user', content: [{ type: 'text', text }] })
   assert.equal(isStateMessage(msg(`${STATE_HEAD}\nx`)), true)
   assert.equal(isStateMessage(msg('【进度提醒】\n- x')), false)
+  assert.equal(STATE_HEAD, '【指挥中心状态】')
+  assert.equal(isStateMessage(msg('【作战室状态】\nx')), true, 'one posted under the old name is still replaced')
   assert.equal(isStateMessage({ role: 'assistant', content: [{ type: 'text', text: STATE_HEAD }] }), false)
 })
 
@@ -73,7 +75,7 @@ test('anchor compaction: past the threshold, waits for idle, then compacts once'
   compactor.sample(1200)
   compactor.turnEnded()
   await settle(20)
-  assert.equal(calls.length, 0, 'not while the 作战室 is working')
+  assert.equal(calls.length, 0, 'not while the 指挥中心 is working')
   agent.status = 'idle'
   await settle(20)
   assert.deepEqual(calls, [[agent, false]])

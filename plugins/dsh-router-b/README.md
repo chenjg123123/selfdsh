@@ -1,21 +1,21 @@
-# dsh-router-b：分区路由 · 作战室 · 任务板
+# dsh-router-b：分区路由 · 指挥中心 · 任务板
 
 ## 这是什么
 
-把“要做的事”按**工作区**（代码里叫 partition / 分区）自动分派给 worker：你在「作战室」对话里像聊天一样说需求，路由器判断它属于哪个工作区，在该工作区的目录下开一个 worker 会话去做。
+把“要做的事”按**工作区**（代码里叫 partition / 分区）自动分派给 worker：你在「指挥中心」对话里像聊天一样说需求，路由器判断它属于哪个工作区，在该工作区的目录下开一个 worker 会话去做。
 
 右侧的「任务板」实时显示每个任务的进度，并且严格区分 **worker 自己说做完了（待验收 `reported`）** 和 **真正验收通过（`verified`）**——只有验收命令通过或人点了「通过验收」才算完成。
 
 ## 装好后在哪里看到
 
-- **左侧栏一行「打开作战室对话」**（英文 “Open war-room chat”）：打开作战室会话。每次打开页面也会自动落到作战室。
+- **左侧栏一行「打开指挥中心对话」**（英文 “Open war-room chat”）：打开指挥中心会话。每次打开页面也会自动落到指挥中心。
 - **左侧栏底部「模型档位」卡片**：设置初级 / 中级 / 高级任务各用哪个模型、推理强度，以及「自动按难度选择」开关。保存后下一次派工生效。
 - **会话标题栏右侧的「任务板」按钮** → 右侧栏打开「任务板」标签页：
   - 分段：**现在 / 排队 / 排程 / 已结束 / 工作区**；「工作区」里能看每个工作区的根目录、文件树、配置问题、未完成任务和长期备忘。
   - 左侧小栏：项目列表和 API Key 状态（默认检查 `DEEPSEEK_API_KEY`、`EXA_API_KEY` 是否已配置，只显示有没有，不显示值）。
   - 可以对待验收任务「通过 / 退回」、启用 / 停用工作区、改派、挂起 / 继续、取消。
   - **扩展标签页**：其他插件可以往任务板里加标签页（见下文「任务板扩展标签页」），例如装了 dsh-agent-hub 后会多一个「Agent」标签。
-- **对模型开放的工具**（作战室和 worker 用）：
+- **对模型开放的工具**（指挥中心和 worker 用）：
 
   | 类别 | 工具 |
   |---|---|
@@ -76,15 +76,15 @@
 | `verifyTimeoutMs` | `600000` | 单条验收命令超时 |
 | `maxRetries` | `1` | 预留项，当前代码没有使用（不会自动重试） |
 | `contextLimitTokens` | `262144` | 会话已用上下文超过这个数就不再往里追加任务，`0` = 不检查 |
-| `defaultPreset` | `standard` | 作战室和未指定 preset 的工作区使用的 agent preset |
+| `defaultPreset` | `standard` | 指挥中心和未指定 preset 的工作区使用的 agent preset |
 | `provider` / `maxDepth` | `spawn` / `2` | subagent 后端 / 委派递归深度上限 |
 | `autoRouteMinScore` | `4` | 关键字打分达到多少就不再问模型分类器 |
 | `classifierTimeoutMs` | `20000` | 模型分类器超时 |
 | `resumeDelayMs` | `8000` | 重启后多久恢复被中断的任务 |
 | `credentialRefs` | DeepSeek（`DEEPSEEK_API_KEY`）、Exa（`EXA_API_KEY`） | 左侧小栏里显示“是否已配置”的凭据名单 |
-| `progressNotices` / `progressNoticeDelayMs` | `true` / `3000` | 任务挂起、继续、前置失败时往作战室发【进度提醒】。manager / worker 用 `task_control block` 停下来问人时也会发（「需要你决定」）；这类提问不受 60 秒间隔限制，也不会被后面的进度合并掉，作战室会直接问你 |
-| `stallNoticeMinutes` | `20` | 在跑的 worker 日志多少分钟没有新动静，就在作战室提醒一次「没有动静」并问你怎么办；`0` 关掉 |
-| `anchorCompactTokens` | `300000` | 作战室上下文超过这么多 token 时，等它这一轮说完、空闲下来就自动压缩一次（和 `/compact` 一样）；`0` 关掉。DSH 自带的自动压缩配置在 agent 预设里，网页模式下 profile 改不到，大窗口模型要到约 55 万才触发。**不管谁触发的压缩**，压完都会补发一条【作战室状态】：本机看板上没结束的任务，以及还在等你回答的问题（只记 DSH 这次启动以来的，最多 48 小时） |
+| `progressNotices` / `progressNoticeDelayMs` | `true` / `3000` | 任务挂起、继续、前置失败时往指挥中心发【进度提醒】。manager / worker 用 `task_control block` 停下来问人时也会发（「需要你决定」）；这类提问不受 60 秒间隔限制，也不会被后面的进度合并掉，指挥中心会直接问你 |
+| `stallNoticeMinutes` | `20` | 在跑的 worker 日志多少分钟没有新动静，就在指挥中心提醒一次「没有动静」并问你怎么办；`0` 关掉 |
+| `anchorCompactTokens` | `300000` | 指挥中心上下文超过这么多 token 时，等它这一轮说完、空闲下来就自动压缩一次（和 `/compact` 一样）；`0` 关掉。DSH 自带的自动压缩配置在 agent 预设里，网页模式下 profile 改不到，大窗口模型要到约 55 万才触发。**不管谁触发的压缩**，压完都会补发一条【指挥中心状态】：本机看板上没结束的任务，以及还在等你回答的问题（只记 DSH 这次启动以来的，最多 48 小时） |
 | `screenshotCommand` | `/srv/workspace/bin/screenshot` | `browser_capture` 用的截图命令（换机器要改） |
 | `hostScripts` | 无 | `build`（构建宿主代码、不动在跑的那份）/ `restart`（安全重启，人来跑）。配了才写进 worker 提示，不配就不提 |
 | `quick` | 开启（目录 = 用户主目录，并发 2） | 「快任务」：不属于任何工作区的小活；写 `false` 关闭 |
@@ -111,7 +111,7 @@
 
 ### 数据存在哪
 
-`<DSH home>/router/`（`<DSH home>` = `DSH_HOME`，没设时是 `~/.dsh`）：`board.json`（任务板）、`anchor.json`（作战室会话）、`tiers.json`（模型档位）、`seams.json`（启动自检）、`snapshot.json`、`memory/`（工作区备忘）、审批与审计记录。
+`<DSH home>/router/`（`<DSH home>` = `DSH_HOME`，没设时是 `~/.dsh`）：`board.json`（任务板）、`anchor.json`（指挥中心会话）、`tiers.json`（模型档位）、`seams.json`（启动自检）、`snapshot.json`、`memory/`（工作区备忘）、审批与审计记录。
 
 ## 任务板扩展标签页（board-tabs）
 
@@ -133,7 +133,7 @@ node scripts/install.mjs --profile ~/.dsh/profiles/web
 
 安装脚本只在 profile 的 `package.json` 写三条 `link:` 依赖、把 `dsh-router-b` 加进 `dsh.profile.bundles`、在 `node_modules` 下建目录链接；**不跑包管理器**，也没有卸载参数（卸载见 [docs/UPGRADE.md](docs/UPGRADE.md)「回滚」）。服务器上可用 `scripts/safe-build-host.sh`（构建到 `lib.next/`）+ `scripts/safe-restart.sh`（等在飞任务结束后安全重启、失败自动回滚）。想让 worker 知道这两个脚本，把它们的路径写进 `hostScripts.build` / `hostScripts.restart`。
 
-装完检查：`<DSH home>/router/seams.json` 里 `ok: true`；左侧栏有「打开作战室对话」；任务板显示的是真实工作区而不是「示例数据」。
+装完检查：`<DSH home>/router/seams.json` 里 `ok: true`；左侧栏有「打开指挥中心对话」；任务板显示的是真实工作区而不是「示例数据」。
 
 ## 常见问题
 

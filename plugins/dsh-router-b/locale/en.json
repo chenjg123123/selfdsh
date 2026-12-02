@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "Partition Router · War Room · Task Board",
-    "description": "Routes demands from the war-room chat to workers by workspace (partition), with a task board that keeps a worker's self-report apart from a verified result. Required: at least one workspace under host-router `partitions` in cordis.patch.yml, whose `root` is an absolute path on this machine.",
+    "title": "Partition Router · Command Center · Task Board",
+    "description": "Routes demands from the command center chat to workers by workspace (partition), with a task board that keeps a worker's self-report apart from a verified result. Required: at least one workspace under host-router `partitions` in cordis.patch.yml, whose `root` is an absolute path on this machine.",
     "detail": "README.md"
   }
 }

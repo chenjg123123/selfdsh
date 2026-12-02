@@ -1108,7 +1108,7 @@ function AnswersList({ answers, t }: { readonly answers: readonly AnswerView[]; 
 
 /**
  * The task's lifecycle: its phase, how long it spent in each (queued, claimed, running,
- * waiting on you), the due time, and when its result reached the 作战室 / was put away.
+ * waiting on you), the due time, and when its result reached the 指挥中心 / was put away.
  * Read from …/admin/timeline (archived tasks too); quiet when the hub is older.
  */
 function LifecycleView({ taskId, tick, t, now }: { readonly taskId: string; readonly tick: number | undefined; readonly t: Translate; readonly now: number }): ReactNode {

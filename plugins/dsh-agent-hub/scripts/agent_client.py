@@ -1492,7 +1492,7 @@ EXCHANGE_README = """\
 
 **遇到只有人能定的事，就问（回答会回到你这里）**：
 
-- 边做边问：往 `progress.jsonl` 写 `{"stage": "needs_input", "message": "<要问的问题>"}`，任务留在你手上。人在 DSH 作战室回答后，agent_client 会把回答追加到任务目录的 `answers.jsonl`（每行 `{"question", "answer", "at"}`）。定时去看这个文件，有了回答就按回答接着做。
+- 边做边问：往 `progress.jsonl` 写 `{"stage": "needs_input", "message": "<要问的问题>"}`，任务留在你手上。人在 DSH 指挥中心回答后，agent_client 会把回答追加到任务目录的 `answers.jsonl`（每行 `{"question", "answer", "at"}`）。定时去看这个文件，有了回答就按回答接着做。
 - 交回去问：在 `result.json` 里写 `"status": "partial"` 和 `"needs_input": "<要问的问题>"`。人回答后，任务会**重新派回给你**，新的 `task.json` 里 `answers` 列出以前问过的问题和人的回答，按回答接着做，不要从头再问一遍。
 - 只问真正卡住、只有人能定的事；能自己判断的照常做完。
 

@@ -2,7 +2,7 @@
  * Main-panel stand-in for the old Routing page.
  *
  * The Sidebar row selects a main panel by key, so a row cannot run a custom
- * action directly. This panel is that action: on mount it opens the 作战室
+ * action directly. This panel is that action: on mount it opens the 指挥中心
  * Session, which selects the conversation panel and unmounts this one.
  *
  * @module client-ui-router/warroom-redirect

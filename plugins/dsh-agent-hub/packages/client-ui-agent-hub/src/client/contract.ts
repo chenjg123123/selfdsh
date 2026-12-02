@@ -145,7 +145,7 @@ export interface TaskRow {
   /** When it counts as overdue, and whether it is. */
   due_at?: string
   overdue?: boolean
-  /** When its result / question reached the publishing DSH's 作战室, and which one. */
+  /** When its result / question reached the publishing DSH's 指挥中心, and which one. */
   delivered_at?: string
   delivered_to?: string
   /** Who put it away, and when. */

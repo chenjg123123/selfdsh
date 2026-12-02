@@ -46,7 +46,7 @@ export const VERIFY_PATH = `${BRIDGE_BASE}/verify`
 export const CONTROL_PATH = `${BRIDGE_BASE}/control`
 /** `POST` → enable or disable one partition. */
 export const PARTITION_PATH = `${BRIDGE_BASE}/partition`
-/** `GET` → the 作战室 anchor session id (created or resumed on demand). */
+/** `GET` → the 指挥中心 anchor session id (created or resumed on demand). */
 export const ANCHOR_PATH = `${BRIDGE_BASE}/anchor`
 /** `GET` → server-sent change notifications. */
 export const EVENTS_PATH = `${BRIDGE_BASE}/events`
@@ -297,7 +297,7 @@ export interface PublishRouted {
 export interface PublishResult {
   readonly accepted: number
   readonly routed: readonly PublishRouted[]
-  /** The 作战室 session the demands were posted into. */
+  /** The 指挥中心 session the demands were posted into. */
   readonly anchorSessionId?: string
 }
 
@@ -399,7 +399,7 @@ export interface BridgeDeps {
   readonly isEnabled: (name: string) => boolean
   /** Build (and persist) the host snapshot. */
   readonly snapshot: () => Promise<RouterSnapshot>
-  /** Post demand texts into the 作战室 anchor conversation. */
+  /** Post demand texts into the 指挥中心 anchor conversation. */
   readonly publish: (texts: readonly string[]) => Promise<PublishResult>
   /** Create or resume the anchor and return its session id. */
   readonly anchor?: () => Promise<{ sessionId: string; title: string }>
@@ -810,7 +810,7 @@ async function publishRoute(req: IncomingMessage, res: ServerResponse, deps: Bri
   sendJson(res, 200, await deps.publish(texts))
 }
 
-/** `GET /api/router/anchor`: the 作战室 session id. */
+/** `GET /api/router/anchor`: the 指挥中心 session id. */
 async function anchorRoute(req: IncomingMessage, res: ServerResponse, deps: BridgeDeps): Promise<void> {
   if (req.method !== 'GET') {
     sendMethodNotAllowed(res, 'GET')
