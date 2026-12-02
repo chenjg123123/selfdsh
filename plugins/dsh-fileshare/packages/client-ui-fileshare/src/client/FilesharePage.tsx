@@ -17,6 +17,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 
+import { Glyph, GlyphTile } from './Glyphs.tsx'
+import type { GlyphName } from './Glyphs.tsx'
 import type { MessageKey, Translate } from './locales.ts'
 import {
   browse, createDownload, createUpload, fetchOverview, isVideoName, joinPath, mediaUrl, paneKindOfName, recentMedia, revoke,
@@ -47,6 +49,18 @@ function formatTime(iso: string): string {
   return date.toLocaleString(undefined, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 }
 
+/** Glyph, tile colour and label of one previewable kind. */
+function kindLook(kind: string | undefined, t: Translate): { readonly glyph: GlyphName; readonly tone: string; readonly label: string } {
+  switch (kind) {
+    case 'audio': return { glyph: 'audio', tone: 'pink', label: t('preview.kind.audio') }
+    case 'image': return { glyph: 'image', tone: 'orange', label: t('preview.kind.image') }
+    case 'text': return { glyph: 'text', tone: 'gray', label: t('preview.kind.text') }
+    case 'dir': return { glyph: 'dir', tone: 'blue', label: t('preview.kind.dir') }
+    case 'binary': return { glyph: 'file', tone: 'gray', label: '' }
+    default: return { glyph: 'video', tone: 'indigo', label: t('preview.kind.video') }
+  }
+}
+
 function fullUrl(created: Created): string {
   return created.url ?? created.path
 }
@@ -60,7 +74,8 @@ function CopyButton({ text, t, label }: { readonly text: string; readonly t: Tra
     })
   }
   return (
-    <button type="button" className="dsf-btn dsf-btn-sm" onClick={copy}>
+    <button type="button" className="dsf-btn dsf-btn-sm" data-tinted={done ? 'false' : 'true'} data-done={done ? 'true' : 'false'} onClick={copy}>
+      {done ? <Glyph name="check" size={14} /> : null}
       {done ? t('created.copied') : (label ?? t('created.copy'))}
     </button>
   )
@@ -72,7 +87,7 @@ function CreatedBox({ created, t, onPlay }: { readonly created: Created; readonl
   const playable = created.kind === 'download' && created.dir !== true && filePath !== undefined && isVideoName(created.name) && onPlay !== undefined
   return (
     <div className="dsf-created" role="status">
-      <span className="dsf-created-title">{created.url === null ? t('created.pathOnly') : t('created.title')}</span>
+      <span className="dsf-created-title"><Glyph name="link" size={16} />{created.url === null ? t('created.pathOnly') : t('created.title')}</span>
       <div className="dsf-created-url">
         <span className="dsf-mono">{text}</span>
         <CopyButton text={text} t={t} />
@@ -231,11 +246,11 @@ function PreviewPane({ item, t, onClose, onShare }: {
   return (
     <aside className="dsf-pane" aria-label={t('pane.title')}>
       <div className="dsf-pane-head">
-        <h2 className="dsf-section-title">{t('pane.title')}</h2>
+        <h2 className="dsf-pane-title">{t('pane.title')}</h2>
         {item !== undefined ? (
           <div className="dsf-item-actions">
             <button type="button" className="dsf-btn dsf-btn-sm" data-primary="true" disabled={current?.busy === true} onClick={share}>{current?.busy === true ? t('pane.sharing') : t('pane.share')}</button>
-            <a className="dsf-btn dsf-btn-sm" href={mediaUrl(item.path)} target="_blank" rel="noreferrer noopener">{t('player.open')}</a>
+            <a className="dsf-btn dsf-btn-sm" data-tinted="true" href={mediaUrl(item.path)} target="_blank" rel="noreferrer noopener">{t('player.open')}</a>
             <button type="button" className="dsf-btn dsf-btn-sm" onClick={onClose}>{t('pane.stop')}</button>
           </div>
         ) : null}
@@ -243,13 +258,20 @@ function PreviewPane({ item, t, onClose, onShare }: {
       {item === undefined
         ? (
             <div className="dsf-pane-empty">
+              <GlyphTile name="eye" tone="blue" />
               <span>{t('pane.empty')}</span>
               <span className="dsf-hint">{t('pane.emptyHint')}</span>
             </div>
           )
         : (
             <>
-              <span className="dsf-mono dsf-pane-path" title={item.path}>{item.path}</span>
+              <div className="dsf-pane-file">
+                <GlyphTile name={kindLook(item.kind, t).glyph} tone={kindLook(item.kind, t).tone} />
+                <div className="dsf-pane-file-main">
+                  <span className="dsf-pane-name" title={item.name}>{item.name}</span>
+                  <span className="dsf-mono dsf-pane-path" title={item.path}>{item.path}</span>
+                </div>
+              </div>
               {current?.error !== undefined ? <div className="dsf-error">{current.error}</div> : null}
               {current?.created !== undefined ? <CreatedBox created={current.created} t={t} /> : null}
               <div className="dsf-pane-body">
@@ -268,17 +290,19 @@ function PreviewPane({ item, t, onClose, onShare }: {
 
 /** One pickable video / audio / image / text file from the recent list or a folder. */
 function MediaCard({ entry, t, onPlay }: { readonly entry: MediaEntry; readonly t: Translate; readonly onPlay: (entry: MediaEntry) => void }): ReactNode {
+  const look = kindLook(entry.kind ?? 'video', t)
   return (
     <div className="dsf-media-card">
-      <span className="dsf-media-kind" data-kind={entry.kind ?? 'video'}>{entry.kind === 'audio' ? t('preview.kind.audio') : entry.kind === 'image' ? t('preview.kind.image') : entry.kind === 'text' ? t('preview.kind.text') : t('preview.kind.video')}</span>
+      <GlyphTile name={look.glyph} tone={look.tone} label={look.label} />
       <div className="dsf-media-main">
         <span className="dsf-media-name" title={entry.path}>{entry.name}</span>
         <span className="dsf-media-meta">
-          {entry.size !== undefined ? formatBytes(entry.size) : ''}
-          {entry.mtime !== undefined ? ` · ${formatTime(entry.mtime)}` : ''}
+          <span>{look.label}</span>
+          {entry.size !== undefined ? <span>{formatBytes(entry.size)}</span> : null}
+          {entry.mtime !== undefined ? <span>{formatTime(entry.mtime)}</span> : null}
         </span>
       </div>
-      <button type="button" className="dsf-btn dsf-btn-sm" data-primary="true" onClick={() => onPlay(entry)}>{t('preview.show')}</button>
+      <button type="button" className="dsf-btn dsf-btn-sm" data-tinted="true" onClick={() => onPlay(entry)}>{t('preview.show')}</button>
     </div>
   )
 }
@@ -435,9 +459,12 @@ export function FilesharePage({ t }: FilesharePageProps): ReactNode {
       <div className="dsf-layout">
       <div className="dsf-col">
         <header className="dsf-head">
-          <div>
-            <h1 className="dsf-title">{t('page.title')}</h1>
-            <p className="dsf-sub">{t('page.subtitle')}</p>
+          <div className="dsf-head-main">
+            <GlyphTile name="link" tone="blue" size="lg" />
+            <div>
+              <h1 className="dsf-title">{t('page.title')}</h1>
+              <p className="dsf-sub">{t('page.subtitle')}</p>
+            </div>
           </div>
           <button type="button" className="dsf-btn" onClick={load}>{t('page.refresh')}</button>
         </header>
@@ -459,8 +486,13 @@ export function FilesharePage({ t }: FilesharePageProps): ReactNode {
 
         <div className="dsf-cards">
           <section className="dsf-card">
-            <h2 className="dsf-card-title">{t('share.title')}</h2>
-            <p className="dsf-card-sub">{t('share.sub')}</p>
+            <div className="dsf-card-head">
+              <GlyphTile name="download" tone="blue" />
+              <div>
+                <h2 className="dsf-card-title">{t('share.title')}</h2>
+                <p className="dsf-card-sub">{t('share.sub')}</p>
+              </div>
+            </div>
             <label className="dsf-field">
               <span className="dsf-label">{t('share.path')}</span>
               <input className="dsf-input" value={path} placeholder="/srv/project/out/report.zip" onChange={event => setPath(event.target.value)} />
@@ -482,14 +514,19 @@ export function FilesharePage({ t }: FilesharePageProps): ReactNode {
                 </select>
               </label>
             </div>
-            <button type="button" className="dsf-btn" data-primary="true" disabled={busy || path.trim() === ''} onClick={() => { void onShare() }}>{t('share.submit')}</button>
+            <button type="button" className="dsf-btn dsf-btn-lg" data-primary="true" disabled={busy || path.trim() === ''} onClick={() => { void onShare() }}>{t('share.submit')}</button>
             {shareError !== undefined ? <div className="dsf-error">{shareError}</div> : null}
             {shareResult !== undefined ? <CreatedBox created={shareResult} t={t} onPlay={openPreview} /> : null}
           </section>
 
           <section className="dsf-card">
-            <h2 className="dsf-card-title">{t('receive.title')}</h2>
-            <p className="dsf-card-sub">{t('receive.sub')}</p>
+            <div className="dsf-card-head">
+              <GlyphTile name="upload" tone="green" />
+              <div>
+                <h2 className="dsf-card-title">{t('receive.title')}</h2>
+                <p className="dsf-card-sub">{t('receive.sub')}</p>
+              </div>
+            </div>
             <label className="dsf-field">
               <span className="dsf-label">{t('receive.dir')}</span>
               <input className="dsf-input" value={dir} placeholder={overview?.defaults.inboxDir ?? ''} onChange={event => setDir(event.target.value)} />
@@ -509,7 +546,7 @@ export function FilesharePage({ t }: FilesharePageProps): ReactNode {
                 </select>
               </label>
             </div>
-            <button type="button" className="dsf-btn" data-primary="true" disabled={busy} onClick={() => { void onReceive() }}>{t('receive.submit')}</button>
+            <button type="button" className="dsf-btn dsf-btn-lg" data-primary="true" disabled={busy} onClick={() => { void onReceive() }}>{t('receive.submit')}</button>
             {uploadError !== undefined ? <div className="dsf-error">{uploadError}</div> : null}
             {uploadResult !== undefined ? <CreatedBox created={uploadResult} t={t} /> : null}
           </section>
@@ -517,13 +554,15 @@ export function FilesharePage({ t }: FilesharePageProps): ReactNode {
 
         <section className="dsf-section">
           <div className="dsf-section-head">
-            <h2 className="dsf-section-title">{t('preview.title')}</h2>
+            <div>
+              <h2 className="dsf-section-title">{t('preview.title')}</h2>
+              <p className="dsf-section-sub">{t('preview.sub')}</p>
+            </div>
             <div className="dsf-item-actions">
               <button type="button" className="dsf-btn dsf-btn-sm" onClick={() => openFolder(folder?.dir)}>{t('preview.browse')}</button>
               <button type="button" className="dsf-btn dsf-btn-sm" disabled={recentBusy} onClick={loadRecent}>{recentBusy ? t('preview.loading') : t('preview.refresh')}</button>
             </div>
           </div>
-          <p className="dsf-card-sub">{t('preview.sub')}</p>
           <div className="dsf-preview-bar">
             <input
               className="dsf-input"
@@ -542,20 +581,21 @@ export function FilesharePage({ t }: FilesharePageProps): ReactNode {
               <div className="dsf-folder-head">
                 <button type="button" className="dsf-btn dsf-btn-sm" onClick={() => openFolder(parentOf(folder.dir))}>{t('preview.up')}</button>
                 <span className="dsf-mono dsf-folder-path">{folder.dir}</span>
-                <button type="button" className="dsf-btn dsf-btn-sm" disabled={busy} onClick={() => { void onShareFolder(folder.dir) }}>{t('preview.shareFolder')}</button>
+                <button type="button" className="dsf-btn dsf-btn-sm" data-tinted="true" disabled={busy} onClick={() => { void onShareFolder(folder.dir) }}>{t('preview.shareFolder')}</button>
                 <button type="button" className="dsf-btn dsf-btn-sm" onClick={() => setFolder(undefined)}>{t('preview.closeFolder')}</button>
               </div>
               {folderShare?.error !== undefined && folderShare.dir === folder.dir ? <div className="dsf-error">{folderShare.error}</div> : null}
               {folderShare?.created !== undefined && folderShare.dir === folder.dir ? <CreatedBox created={folderShare.created} t={t} /> : null}
               {folder.entries.length === 0
-                ? <div className="dsf-empty">{t('preview.emptyFolder')}</div>
+                ? <div className="dsf-empty"><GlyphTile name="dir" tone="gray" />{t('preview.emptyFolder')}</div>
                 : (
                     <div className="dsf-media-list">
                       {folder.entries.map(entry => (entry.dir
                         ? (
                             <button key={entry.path} type="button" className="dsf-media-card" data-dir="true" onClick={() => openFolder(entry.path)}>
-                              <span className="dsf-media-kind" data-kind="dir">{t('preview.kind.dir')}</span>
-                              <span className="dsf-media-name" title={entry.path}>{entry.name}/</span>
+                              <GlyphTile name="dir" tone="blue" label={t('preview.kind.dir')} />
+                              <span className="dsf-media-name" title={entry.path}>{entry.name}</span>
+                              <span className="dsf-chevron" aria-hidden="true">›</span>
                             </button>
                           )
                         : <MediaCard key={entry.path} entry={entry} t={t} onPlay={openEntry} />))}
@@ -565,7 +605,7 @@ export function FilesharePage({ t }: FilesharePageProps): ReactNode {
           ) : null}
 
           {recent.length === 0
-            ? <div className="dsf-empty">{t('preview.empty')}</div>
+            ? <div className="dsf-empty"><GlyphTile name="video" tone="gray" />{t('preview.empty')}</div>
             : (
                 <div className="dsf-media-list">
                   {recent.map(entry => <MediaCard key={entry.path} entry={entry} t={t} onPlay={openEntry} />)}
@@ -582,7 +622,7 @@ export function FilesharePage({ t }: FilesharePageProps): ReactNode {
             </div>
           </div>
           {links.length === 0
-            ? <div className="dsf-empty">{t('list.empty')}</div>
+            ? <div className="dsf-empty"><GlyphTile name="link" tone="gray" />{t('list.empty')}</div>
             : (
                 <div className="dsf-list">
                   {links.map(link => <LinkRow key={link.id} link={link} url={urls[link.id]} t={t} onRevoke={onRevoke} onPlay={openPreview} />)}
@@ -594,8 +634,14 @@ export function FilesharePage({ t }: FilesharePageProps): ReactNode {
           <section className="dsf-section">
             <h2 className="dsf-section-title">{t('roots.title')}</h2>
             {overview.roots.length === 0
-              ? <div className="dsf-empty">{t('roots.none')}</div>
-              : <div className="dsf-roots">{overview.roots.map(root => <span key={root} className="dsf-mono">{root}</span>)}</div>}
+              ? <div className="dsf-empty"><GlyphTile name="dir" tone="gray" />{t('roots.none')}</div>
+              : (
+                  <div className="dsf-roots">
+                    {overview.roots.map(root => (
+                      <span key={root} className="dsf-root"><GlyphTile name="dir" tone="blue" /><span className="dsf-mono">{root}</span></span>
+                    ))}
+                  </div>
+                )}
           </section>
         ) : null}
       </div>
@@ -627,12 +673,17 @@ function LinkRow({ link, url, t, onRevoke, onPlay }: {
     : t('list.received', { count: link.files?.length ?? 0, max: link.maxFiles ?? 0, size: formatBytes(link.receivedBytes ?? 0) })
   return (
     <div className="dsf-item">
-      <span className="dsf-kind" data-kind={link.kind}>{t(link.kind === 'download' ? 'list.kind.download' : 'list.kind.upload')}</span>
+      <GlyphTile
+        name={link.dir === true ? 'dir' : link.kind === 'download' ? 'download' : 'inbox'}
+        tone={ended ? 'gray' : link.kind === 'download' ? 'blue' : 'green'}
+        label={t(link.kind === 'download' ? 'list.kind.download' : 'list.kind.upload')}
+      />
       <div className="dsf-item-main">
         <span className="dsf-item-name" title={link.path}>{link.name}{link.size !== undefined ? ` · ${formatBytes(link.size)}` : ''}</span>
         {link.dir === true ? <span className="dsf-item-meta">{t('list.folder', { count: link.fileCount ?? 0 })}</span> : null}
         <span className="dsf-item-meta">
           <span className="dsf-state" data-state={link.state}>{t(`list.state.${link.state}` as MessageKey)}</span>
+          <span>{t(link.kind === 'download' ? 'list.kind.download' : 'list.kind.upload')}</span>
           <span>{ended ? t('list.ended', { time: formatTime(link.revokedAt ?? link.expiresAt) }) : t('list.expires', { time: formatTime(link.expiresAt) })}</span>
           <span>{usage}</span>
           <span>{t(link.by === 'page' ? 'list.by.page' : 'list.by.agent')}</span>
@@ -640,7 +691,7 @@ function LinkRow({ link, url, t, onRevoke, onPlay }: {
         </span>
       </div>
       <div className="dsf-item-actions">
-        {link.dir !== true ? <button type="button" className="dsf-btn dsf-btn-sm" data-primary="true" onClick={() => onPlay(link.path, link.name)}>{t('preview.show')}</button> : null}
+        {link.dir !== true ? <button type="button" className="dsf-btn dsf-btn-sm" data-tinted="true" onClick={() => onPlay(link.path, link.name)}>{t('preview.show')}</button> : null}
         {url !== undefined && !ended ? <CopyButton text={url} t={t} label={t('list.copy')} /> : null}
         {!ended ? <button type="button" className="dsf-btn dsf-btn-sm" data-danger="true" onClick={() => { void onRevoke(link.id) }}>{t('list.revoke')}</button> : null}
       </div>
