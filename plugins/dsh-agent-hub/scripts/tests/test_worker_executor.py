@@ -480,3 +480,21 @@ class UriParsingTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class RootLockTest(unittest.TestCase):
+    """--root: the single-instance lock sits in the exchange folder, where agent_client.py looks."""
+
+    def test_root_mode_lock_is_in_the_exchange(self):
+        import argparse
+        root = tempfile.mkdtemp(prefix="dsh-exroot-")
+        self.addCleanup(shutil.rmtree, root, True)
+        files = we.resolve_root(argparse.Namespace(root=root, agent=None), os.path.join(root, "worker"))
+        self.assertEqual(files["executor_lock"], os.path.join(root, ".executor.lock"))
+        lock = we.InstanceLock(files["executor_lock"])
+        self.assertTrue(lock.acquire())
+        self.addCleanup(lock.release)
+        sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        import agent_client as ac
+        alive, _pid, _detail = ac.executor_lock_status(os.path.join(root, ".executor.lock"))
+        self.assertTrue(alive)

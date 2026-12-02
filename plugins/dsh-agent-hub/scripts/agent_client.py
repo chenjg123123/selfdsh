@@ -184,7 +184,7 @@ scripts/workspaces.example.json). Check the merged result offline with:
 import argparse, base64, json, os, re, shutil, socket, ssl, sys, time, urllib.error, urllib.parse, urllib.request
 
 PROTOCOL = "dsh-agent/2.0"
-CLIENT_VERSION = "agent_client/2.2.0"
+CLIENT_VERSION = "agent_client/2.3.0"
 DEFAULT_PORT = 7891  # 7890 is the local Clash/mihomo proxy on MYDESK, not the hub
 API_PREFIX = "/v1"
 TOKEN_HEADER = "X-DSH-Token"
@@ -203,6 +203,11 @@ TASK_ID_RE = re.compile(r"[A-Za-z0-9_.-]{1,96}")
 ABORT_MARK = "ABORTED.json"
 RELEASE_MARK = "RELEASED.json"
 INBOX_STALE_SECONDS = 120
+# The hub takes at most this many ids in a heartbeat's `running` (hub.js MAX_RUNNING) and answers
+# 400 bad-running to more, which used to stop the whole cycle (no result upload, no lease renewal).
+MAX_RUNNING_REPORT = 64
+# A task waiting in inbox/ keeps its lease: renewed at most this often (the hub's shortest lease is 60 s).
+INBOX_RENEW_SECONDS = 30
 DEFAULT_HEARTBEAT = 30
 BUSY_WAIT = 5  # `run`: longest poll while a task is being worked on here (its result goes up within this)
 # Keys worker/.env carries (what `init` writes). The older agent keys (DSH_AGENT_ID, DSH_NODE, ...) are
@@ -1690,6 +1695,10 @@ class Bridge:
         self.inbox_stale_seconds = max(0, int(inbox_stale_seconds)) if inbox_stale_seconds is not None else INBOX_STALE_SECONDS
         self._executor_alive_fn = executor_alive
         self._wall_clock = wall_clock
+        # Last time a live executor was seen (starts now: a restart of either side gets a full window).
+        self._executor_seen = wall_clock()
+        self._inbox_renewed = {}
+        self._warned_running = False
         self._warned_version = None
         self.rejected = 0
         self.aborted = 0
@@ -1748,6 +1757,12 @@ class Bridge:
         if not stale:
             return []
         if self.executor_alive():
+            self._executor_seen = now
+            return []
+        # An executor that is only restarting (update, crash and restart) must not cost the queue:
+        # release only once no executor has been seen for the whole window, not on one missed look.
+        gone_for = now - self._executor_seen
+        if gone_for < self.inbox_stale_seconds:
             return []
         released = []
         for tid, d, age in stale:
@@ -1774,6 +1789,7 @@ class Bridge:
                 "reason": reason,
                 "released_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             }))
+            self._drop_sync(tid)
             self.released += 1
             released.append(tid)
         return released
@@ -1803,9 +1819,30 @@ class Bridge:
                 ids.add(name)
         return sorted(ids)
 
+    def running_report(self):
+        """The `running` list for the heartbeat, or None when it would not fit. The hub requeues any
+        task it leased here that the list leaves out (worker-lost), so a cut list would lose tasks;
+        sending none skips that check for one heartbeat instead (leases are still renewed per task)."""
+        ids = self.running_ids()
+        if len(ids) <= MAX_RUNNING_REPORT:
+            self._warned_running = False
+            return ids
+        if not self._warned_running:
+            self._warned_running = True
+            self.log(f"warning: {len(ids)} tasks held here, more than the {MAX_RUNNING_REPORT} a heartbeat reports; "
+                     "sending the heartbeat without the list (check outbox/ and failed/ for results that never went up)")
+        return None
+
     def heartbeat(self, status):
         self.release_stale_inbox()
-        res = self.c.heartbeat(status, self.live_workspaces(), running=self.running_ids())
+        try:
+            res = self.c.heartbeat(status, self.live_workspaces(), running=self.running_report())
+        except HubError as e:
+            if e.status != 400 or e.code != "bad-running":
+                raise
+            # A hub with a smaller limit than ours: a heartbeat without the list still keeps us online.
+            self.log(f"warning: the hub refused the running list ({e.message}); heartbeat sent without it")
+            res = self.c.heartbeat(status, self.live_workspaces(), running=None)
         if isinstance(res, dict) and res.get("abort"):
             self.abort(res["abort"])
         if isinstance(res, dict) and res.get("answers"):
@@ -1898,10 +1935,19 @@ class Bridge:
                for name in os.listdir(os.path.join(self.root, box)) if self._live(box, name)}
         return len(ids)
 
-    def _known(self, task_id):
+    def _known(self, task_id, attempt=None):
         """Already held here. Only archive/ (done or aborted earlier) does not count: the hub leasing
         the same id again means it wants it worked on again. An aborted copy still in working/ that
-        the hub hands back is un-aborted: its executor may still be on it."""
+        the hub hands back is un-aborted: its executor may still be on it. A copy still held here that
+        the hub hands out again (its lease ran out meanwhile) now runs as the new `attempt`: progress
+        and the result go up with that one, else the hub refuses them as a stale attempt."""
+        held = any(os.path.exists(os.path.join(self.root, d, task_id)) for d in ("inbox", "working", "outbox", "failed"))
+        if held and isinstance(attempt, int) and not isinstance(attempt, bool) and attempt > 0:
+            st = self._load_sync(task_id)
+            if st.get("attempt") != attempt:
+                st["attempt"] = attempt
+                self._save_sync(task_id, st)
+                self.log(f"{task_id}: handed out again as attempt {attempt}; the copy here goes on as that one")
         w = os.path.join(self.root, "working", task_id)
         mark = os.path.join(w, ABORT_MARK)
         if os.path.isdir(w) and os.path.exists(mark):
@@ -1935,35 +1981,51 @@ class Bridge:
             return 0
         delivered = 0
         for t in self.c.poll(room, self.wait):
-            tid = t["task_id"]
-            if self._known(tid):
-                continue
-            ws = t.get("workspace")
-            ws_path = None
-            if ws:
-                ws_path = self.workspace_path(ws)
-                if ws_path is None:
-                    self._reject_missing(t)
-                    continue
-            stage = os.path.join(self.root, "inbox", f".{tid}.part")
-            os.makedirs(stage, exist_ok=True)
-            for item in t.get("inputs", []):
-                data = self.c.artifact(tid, item["name"], item.get("from_task"))
-                with open(os.path.join(stage, item["name"]), "wb") as f:
-                    f.write(data)
-            t["workspace_path"] = ws_path
-            t["workspace_host_path"] = self.host_paths.get(ws, ws_path) if ws_path else None
-            t.update(self.workspace_info(ws))
-            t["effort_resolved"] = resolve_effort(t, getattr(self.c, "runtime", None))
-            t["node"] = self.node
-            t["exchange"] = {"result_dir": f"outbox/{tid}", "failed_dir": f"failed/{tid}",
-                             "outputs": "changes.patch, summary.md and any other files; write result.json LAST"}
-            write_atomic(os.path.join(stage, "task.json"), json.dumps(t, ensure_ascii=False, indent=2))
-            os.replace(stage, os.path.join(self.root, "inbox", tid))
-            self.c.progress(tid, 0.0, "delivered to exchange inbox", stage="received")
-            self.log(f"pulled {tid}: {t.get('title')}" + (f" [{ws}]" if ws else "") + (f" <{t['capability']}>" if t.get("capability") else ""))
-            delivered += 1
+            # Every task in this answer is leased to us now: one that fails to land (an input that
+            # will not download, a full disk) must not drop the ones after it on the floor.
+            try:
+                delivered += self._deliver(t)
+            except Exception as e:  # noqa: BLE001 -- logged; the hub requeues it (worker-lost) after its grace
+                tid = t.get("task_id") if isinstance(t, dict) else None
+                self.log(f"warning: could not deliver {tid} to inbox/ ({type(e).__name__}: {e}); the hub hands it out again")
+                if tid and TASK_ID_RE.fullmatch(str(tid)):
+                    shutil.rmtree(os.path.join(self.root, "inbox", f".{tid}.part"), ignore_errors=True)
         return delivered
+
+    def _deliver(self, t):
+        """Stage one polled task into inbox/<id>. 1 when it landed, 0 when skipped."""
+        tid = t["task_id"]
+        if self._known(tid, t.get("attempt")):
+            return 0
+        ws = t.get("workspace")
+        ws_path = None
+        if ws:
+            ws_path = self.workspace_path(ws)
+            if ws_path is None:
+                self._reject_missing(t)
+                return 0
+        stage = os.path.join(self.root, "inbox", f".{tid}.part")
+        os.makedirs(stage, exist_ok=True)
+        for item in t.get("inputs", []):
+            data = self.c.artifact(tid, item["name"], item.get("from_task"))
+            with open(os.path.join(stage, item["name"]), "wb") as f:
+                f.write(data)
+        t["workspace_path"] = ws_path
+        t["workspace_host_path"] = self.host_paths.get(ws, ws_path) if ws_path else None
+        t.update(self.workspace_info(ws))
+        t["effort_resolved"] = resolve_effort(t, getattr(self.c, "runtime", None))
+        t["node"] = self.node
+        t["exchange"] = {"result_dir": f"outbox/{tid}", "failed_dir": f"failed/{tid}",
+                         "outputs": "changes.patch, summary.md and any other files; write result.json LAST"}
+        write_atomic(os.path.join(stage, "task.json"), json.dumps(t, ensure_ascii=False, indent=2))
+        os.replace(stage, os.path.join(self.root, "inbox", tid))
+        self._inbox_renewed[tid] = self._wall_clock()
+        self.log(f"pulled {tid}: {t.get('title')}" + (f" [{ws}]" if ws else "") + (f" <{t['capability']}>" if t.get("capability") else ""))
+        try:
+            self.c.progress(tid, 0.0, "delivered to exchange inbox", stage="received", attempt=t.get("attempt"))
+        except (HubError, OSError) as e:  # the task is in inbox/ already: only the notice is missing
+            self.log(f"{tid}: could not tell the hub it arrived ({e})")
+        return 1
 
     def _outputs(self, d):
         files = []
@@ -2011,7 +2073,15 @@ class Bridge:
                 files = [file_entry(p) for p in paths]
                 self.sync(tid, d)  # the last progress lines and the session go out before the result
                 try:
-                    self.c.result(tid, status, summary, files, r.get("error"), needs_input, attempt=self._attempt(tid, d))
+                    try:
+                        self.c.result(tid, status, summary, files, r.get("error"), needs_input, attempt=self._attempt(tid, d))
+                    except HubError as e:
+                        if e.status != 409 or e.code != "stale-attempt":
+                            raise
+                        # The hub handed the task out again while it was held here and still leases it
+                        # to us: this copy is the one that ran, so it is the current run's result.
+                        self.log(f"{tid}: the hub moved to a newer attempt meanwhile; sending the result for that one")
+                        self.c.result(tid, status, summary, files, r.get("error"), needs_input, attempt=None)
                     self.log(f"uploaded {tid}: {status} ({len(files)} file(s))")
                 except HubError as e:
                     if e.status not in (404, 409):
@@ -2030,7 +2100,12 @@ class Bridge:
         return sent
 
     def _attempt(self, tid, d=None):
-        """The run (`attempt`) the hub handed this task out as, from its task.json; None if unknown."""
+        """The run (`attempt`) the hub handed this task out as: the newest one it handed out while the
+        task was held here (see `_known`), else the one in its task.json; None if unknown."""
+        if TASK_ID_RE.fullmatch(tid or ""):
+            n = self._load_sync(tid).get("attempt")
+            if n is not None:
+                return n
         places = ([d] if d else []) + [os.path.join(self.root, box, tid) for box in ("working", "inbox", "outbox", "failed")]
         for place in places:
             try:
@@ -2050,7 +2125,11 @@ class Bridge:
         try:
             with open(self._sync_path(tid), encoding="utf-8") as f:
                 st = json.load(f)
-            return {"progress": int(st.get("progress", 0)), "session": int(st.get("session", 0)), "gone": bool(st.get("gone"))}
+            out = {"progress": int(st.get("progress", 0)), "session": int(st.get("session", 0)), "gone": bool(st.get("gone"))}
+            n = st.get("attempt")
+            if isinstance(n, int) and not isinstance(n, bool) and n > 0:
+                out["attempt"] = n
+            return out
         except (OSError, ValueError, TypeError):
             return {"progress": 0, "session": 0, "gone": False}
 
@@ -2101,9 +2180,49 @@ class Bridge:
             self._save_sync(tid, st)
         return sent
 
+    def renew_inbox(self):
+        """Keep the lease of every task still waiting in inbox/ (the executor is busy with another):
+        without it the hub requeued a task that waited longer than its lease, and after a few of
+        those it gave up on it (dead) although it sat here ready to run. At most once every
+        INBOX_RENEW_SECONDS per task. A task the hub no longer leases to us stays where it is."""
+        base = os.path.join(self.root, "inbox")
+        now = self._wall_clock()
+        try:
+            names = os.listdir(base)
+        except OSError:
+            return 0
+        live = set()
+        sent = 0
+        for tid in names:
+            d = os.path.join(base, tid)
+            if tid.startswith(".") or not TASK_ID_RE.fullmatch(tid) or not os.path.isdir(d) or os.path.exists(os.path.join(d, ABORT_MARK)):
+                continue
+            if os.path.exists(os.path.join(self.root, "working", tid)):
+                continue
+            live.add(tid)
+            if now - self._inbox_renewed.get(tid, 0) < INBOX_RENEW_SECONDS:
+                continue
+            try:
+                reply = self.c.progress(tid, renew=True, attempt=self._attempt(tid, d))
+                self._inbox_renewed[tid] = now
+                sent += 1
+                if isinstance(reply, dict) and reply.get("answers"):
+                    self.take_answers(reply["answers"], tid)
+            except HubError as e:
+                if e.status in (404, 409):
+                    self._inbox_renewed[tid] = now
+                    self.log(f"{tid} waiting in inbox/ is no longer leased here ({e.code})")
+                else:
+                    raise
+        for tid in list(self._inbox_renewed):
+            if tid not in live:
+                del self._inbox_renewed[tid]
+        return sent
+
     def renew(self):
         """Every cycle, for each task being worked on: send its new progress / session lines; with
-        nothing new only renew the lease (silent on the hub)."""
+        nothing new only renew the lease (silent on the hub). Tasks waiting in inbox/ keep theirs too."""
+        self.renew_inbox()
         base = os.path.join(self.root, "working")
         for tid in os.listdir(base):
             d = os.path.join(base, tid)

@@ -128,6 +128,7 @@ DSH_PATH_MAP: E:/PythonProject=/host/e/PythonProject;${USERPROFILE}/.dsh/profile
 | `hub-unreachable` | hub 没运行 / 自签证书没配 `DSH_HUB_CAFILE` / 直连不通（改 `DSH_HUB_PROXY=http://127.0.0.1:7890` 试试）/ 配了代理但代理没开。message 写明是哪一步失败 |
 | `hub-unauthorized` | hub 不认这个控制方令牌（填错、控制方被删、令牌已轮换）：在服务器上为这个控制方重新签发令牌，更新 `controller.env` 里的 `DSH_HUB_TOKEN`（不用重启） |
 | DSH 启动失败，提示 `.env sets "DSH_…"` | 把 `DSH_` 开头的行从 `<DSH home>/.env` 挪到 `<DSH home>/agent-hub/controller.env` |
+| 任务一多，有的任务没有结果、被判 `dead`，或被退回不再派给这台 worker | 旧版 `agent_client.py` / `worker_executor.py` 的问题：排队的任务不续租、心跳超过 64 个任务被 hub 拒收、executor 重启就把排队任务退回。换成本版两份脚本并重启 `run` 和 executor；已经 `dead` 的任务用 `task_retry` 重派 |
 | 交换目录（如 `E:\dsh-exchange`）是空的 / 不存在 | 正常。目录由 `agent_client.py init` / `run` 创建；任务要等 register 被批准、`run` 在跑、DSH 派了任务才会出现。`python agent_client.py status` 看 hub 眼里的本机状态 |
 
 ---
@@ -315,6 +316,7 @@ hub 是唯一的任务账本，本机 DSH 只是其中一个执行者：
 3. **提问优先**：worker 交回问题（`needs_input`，hub 上状态 `waiting_input`）读作「需要回答」而不是「失败」，提醒里带「（回答：task_answer id）」；回答后作战室收到「已回答，回到原 worker」；超时的任务提醒「超时」（改派时说从谁手里收回）。结果或问题显示到作战室后，插件告诉 hub 已送达（时间线里能看到）；本机发布的云端任务超过 `stallMinutes` 没有新进展，提醒一次「没有动静」。这几类条目作战室会直接问你（路由器规则 8），不会被后面的进度冲掉。
 4. **清理**：本机任务在路由器看板上不见了（看板重置、换了 profile）而 hub 上还开着，10 分钟后在 hub 上取消，不再一直挂着。
 5. **离线**：已被 hub 接受的进度记在 `<DSH home>/agent-hub/sync-<profile>.json`；没发出去的下次连上时补发（最新阶段、未上传的会话条目、结果），DSH 重启也不丢。
+6. **断档**：DSH 离线太久，或任务多到 hub 的事件流（最多留 5000 条）把旧事件挤掉时，不再整段跳过：先查这段时间里结束（完成 / 失败 / 提问）的本机发布任务，把作战室还没收到的结果补上（最多逐条 20 条，其余合成一行「另有 N 个任务……」），再接着读 hub 还留着的事件。hub 或前面的代理限流（429 / 408）时等它恢复，不再把那个任务当成「hub 拒收」从此不上云。「没有动静」检查按运行中、已领取分别列任务，任务多时旧任务也查得到。
 
 ## 6. 测试
 
@@ -378,6 +380,8 @@ worker 目录固定是 `<DSH home>/worker/`（DSH home = `$DSH_HOME` 或 `~/.dsh
    ```
 
    `browser: 1` 表示浏览器任务一次只跑一个。每台机器各写各的 `profile.json`，工作区路径也写在这里，不入库。
+
+   **任务多时**：`max_concurrency` 大于 1 时，一次领到的任务先在 `inbox/` 排队，executor 一个一个做。`run` 会每 30 秒替排队的任务续租，排得再久也不会被 hub 收回再派一遍；排队期间 hub 又把同一个任务派回本机时，本机这份按新的那次执行交结果。本机持有的任务超过 64 个（hub 心跳一次最多收 64 个 id）时，心跳不带清单照常发，不再整轮失败。一批里某个任务的输入文件下载失败，只影响它自己，hub 会再派一次。`inbox/` 里的任务 120 秒没人接、并且 120 秒内一直看不到在跑的 `worker_executor.py` 时才退回 hub（executor 重启一下不算）；`worker_executor.py --root <交换目录>` 的单实例锁也放在交换目录里，`run` 能认出它。
 
    **AWS Quick 这类只能当 MCP 客户端的 agent**：不用跑 `agent_client.py`。先用 `agent_provision`（或注册后 `agent_approve`）拿到 `dsha_` 令牌，然后在 Quick 里加一个 MCP 服务器：地址 `https://<hub-host>:7891/mcp`，认证选 OAuth client credentials，令牌地址 `https://<hub-host>:7891/oauth/token`，`client_id` 填 agent id，`client_secret` 填令牌。Quick 按计划定时调 `next_task`，做完调 `submit_result`。细节见 `services/dsh-hub/README.md` 第 5.4 节。
 
