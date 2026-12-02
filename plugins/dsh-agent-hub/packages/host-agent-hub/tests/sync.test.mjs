@@ -454,3 +454,100 @@ test('stream: a decision line is not hidden by later news in the same read; an a
   assert.equal(s.notices[3], '「迁移」 已把回答交回 worker')
   assert.deepEqual(s.client.of('delivered'), [['delivered', ['o1'], 'web']])
 })
+
+// --- many tasks: nothing gets lost on the way to the 作战室 -----------------------------
+
+test('stream: a gap in the hub\'s stream no longer swallows results; the events it still keeps are read', async (t) => {
+  const s = await setup(t)
+  s.sync.state.cursor = 10
+  s.client.feed = { events: [], next: 10, latest: 10, reset: false }
+  await s.sync.streamOnce(0) // a good read: the catch-up looks from here on
+  s.tick(3 * 3600_000) // this DSH was away; meanwhile thousands of events pushed the old ones out
+  const finished = new Date(Date.parse('2026-11-24T10:00:00Z') + 3600_000).toISOString()
+  const rows = {
+    completed: [
+      { task_id: 'task_gap', status: 'completed', attempts: 1, created_by: 'dsh-home', reply_to: 'web', finished_at: finished, title: '修日志' },
+      { task_id: 'task_old', status: 'completed', attempts: 1, created_by: 'dsh-home', reply_to: 'web', finished_at: '2026-11-20T00:00:00Z', title: '很早的' },
+      { task_id: 'task_other', status: 'completed', attempts: 1, created_by: 'dsh-office', finished_at: finished, title: '别人的' },
+      { task_id: 'local_web_t1', status: 'completed', attempts: 1, created_by: 'dsh-home', reply_to: 'web', origin: 'local', finished_at: finished },
+    ],
+    waiting_input: [{ task_id: 'task_ask', status: 'waiting_input', attempts: 1, created_by: 'dsh-home', reply_to: 'web', updated_at: finished, title: '选库' }],
+  }
+  s.client.listTasks = async ({ status } = {}) => { s.client.calls.push(['list', status]); return rows[status] ?? [] }
+  s.client.tasks = {
+    task_gap: { task_id: 'task_gap', title: '修日志', status: 'completed', attempts: 1, agent: 'w1', result: { summary: '改好了' } },
+    task_ask: { task_id: 'task_ask', title: '选库', status: 'waiting_input', attempts: 1, agent: 'w1', result: { needs_input: '用 A 还是 B？' } },
+    task_kept: { task_id: 'task_kept', title: '还在', status: 'completed', attempts: 1, agent: 'w1', result: { summary: '也好了' } },
+  }
+  // The hub says reset, and hands over what it still keeps (events after its oldest).
+  s.client.feed = { reset: true, next: 9001, latest: 9001, events: [
+    mail({ seq: 9000, kind: 'completed', task_id: 'task_gap', title: '修日志', attempt: 1 }),
+    mail({ seq: 9001, kind: 'completed', task_id: 'task_kept', title: '还在', attempt: 1 }),
+  ] }
+  await s.sync.streamOnce(0)
+  assert.deepEqual(s.notices, [
+    '「修日志」（w1） 完成：改好了（全文：task_get task_gap）',
+    '「选库」（w1） 需要回答：用 A 还是 B？（回答：task_answer task_ask；全文：task_get task_ask）',
+    '「还在」（w1） 完成：也好了（全文：task_get task_kept）',
+  ], 'the gap\'s result once (not again from the kept event), the kept events too, nothing of others or of old')
+  assert.equal(s.sync.state.cursor, 9001)
+  assert.ok(s.logger.lines.some(l => l.includes('event stream')))
+  assert.deepEqual(s.client.of('delivered').map(c => c[1]), [['task_gap', 'task_ask', 'task_kept']])
+})
+
+test('stream: a hub whose stream started over: results since the last read are looked up, then on from its end', async (t) => {
+  const s = await setup(t)
+  s.sync.state.cursor = 5000
+  s.client.feed = { events: [], next: 5000, latest: 5000, reset: false }
+  await s.sync.streamOnce(0)
+  const finished = new Date(Date.parse('2026-11-24T10:00:00Z') + 60_000).toISOString()
+  s.tick(120_000)
+  s.client.listTasks = async ({ status } = {}) => (status === 'failed' ? [{ task_id: 'task_f', status: 'failed', attempts: 2, created_by: 'dsh-home', reply_to: 'web', finished_at: finished }] : [])
+  s.client.tasks.task_f = { task_id: 'task_f', title: '部署', status: 'failed', attempts: 2, agent: 'w1', result: { error: { message: '磁盘满' } } }
+  s.client.feed = { reset: true, events: [], next: 12, latest: 12 }
+  await s.sync.streamOnce(0)
+  assert.deepEqual(s.notices, ['「部署」（w1） 失败：磁盘满（第 2 次；全文：task_get task_f）'])
+  assert.equal(s.sync.state.cursor, 12)
+  s.client.feed = { reset: true, events: [], next: 12, latest: 12 }
+  s.sync.state.cursor = 99
+  await s.sync.streamOnce(0)
+  assert.equal(s.notices.length, 1, 'told once')
+})
+
+test('stream: after a long gap at most 20 end lines one by one, the rest counted', async (t) => {
+  const s = await setup(t)
+  s.sync.state.cursor = 3
+  s.client.feed = { events: [], next: 3, latest: 3, reset: false }
+  await s.sync.streamOnce(0)
+  const at = new Date(Date.parse('2026-11-24T10:00:00Z') + 1000).toISOString()
+  const many = Array.from({ length: 25 }, (_, i) => ({ task_id: `task_${i}`, status: 'completed', attempts: 1, created_by: 'dsh-home', reply_to: 'web', finished_at: at }))
+  for (const r of many) s.client.tasks[r.task_id] = { ...r, title: r.task_id, agent: 'w1', result: { summary: 'ok' } }
+  s.client.listTasks = async ({ status } = {}) => (status === 'completed' ? many : [])
+  s.client.feed = { reset: true, events: [], next: 1, latest: 1 }
+  await s.sync.streamOnce(0)
+  assert.equal(s.notices.length, 21)
+  assert.equal(s.notices.at(-1), '另有 5 个任务在这段时间结束了（task_list 可以看全部）')
+})
+
+test('mirror: a busy hub (429) is waited out, the row is not dropped', async (t) => {
+  const s = await setup(t, { rows: [row('a', 'running'), row('b', 'running')] })
+  let busy = true
+  const register = s.client.registerLocal
+  s.client.registerLocal = async (task) => {
+    if (busy) throw new HubError(429, 'too-many-requests', 'slow down', { fromHub: true })
+    return register(task)
+  }
+  await s.sync.mirrorOnce()
+  assert.equal(s.sync.state.tasks.a?.gone, undefined)
+  busy = false
+  await s.sync.mirrorOnce()
+  assert.deepEqual(s.client.of('register').map(c => c[1]), ['local_web_a', 'local_web_b'])
+})
+
+test('stall: open tasks are listed per state, so older ones are checked too', async (t) => {
+  const s = await setup(t)
+  const asked = []
+  s.client.listTasks = async ({ status, limit } = {}) => { asked.push([status, limit]); return [] }
+  await s.sync.stallOnce()
+  assert.deepEqual(asked, [['running', 200], ['accepted', 200]])
+})
