@@ -107,12 +107,12 @@ export function checkAllowed(real, roots, deny) {
 }
 
 /**
- * Resolve a file to share.
+ * Resolve a file to share (or, with `allowDir`, a folder to share as a zip).
  * @param {string} input - path from the caller (absolute, or relative to `cwd`).
- * @param {{ cwd?: string, roots: string[], deny: readonly string[] }} options
- * @returns {Promise<{ ok: true, real: string, size: number, mtimeMs: number, root: string, rel: string } | { ok: false, reason: string }>}
+ * @param {{ cwd?: string, roots: string[], deny: readonly string[], allowDir?: boolean }} options
+ * @returns {Promise<{ ok: true, real: string, size: number, mtimeMs: number, root: string, rel: string, dir?: true } | { ok: false, reason: string }>}
  */
-export async function resolveShareable(input, { cwd, roots, deny }) {
+export async function resolveShareable(input, { cwd, roots, deny, allowDir = false }) {
   if (typeof input !== 'string' || input.trim() === '') return { ok: false, reason: 'path is empty' }
   if (input.includes('\0')) return { ok: false, reason: 'path contains a NUL byte' }
   const expanded = input.replace(/^~(?=$|[\\/])/, homedir())
@@ -121,7 +121,12 @@ export async function resolveShareable(input, { cwd, roots, deny }) {
   const real = await realOrNull(absolute)
   if (real === null) return { ok: false, reason: 'file not found' }
   const info = await stat(real)
-  if (info.isDirectory()) return { ok: false, reason: 'is a directory; pack it first (e.g. tar czf out.tgz dir/) and share the archive' }
+  if (info.isDirectory()) {
+    if (!allowDir) return { ok: false, reason: 'is a directory; pack it first (e.g. tar czf out.tgz dir/) and share the archive' }
+    const allowedDir = checkAllowed(real, roots, deny)
+    if (!allowedDir.ok) return allowedDir
+    return { ok: true, real, size: 0, mtimeMs: info.mtimeMs, root: allowedDir.root, rel: allowedDir.rel, dir: true }
+  }
   if (!info.isFile()) return { ok: false, reason: 'not a regular file' }
   const allowed = checkAllowed(real, roots, deny)
   if (!allowed.ok) return allowed

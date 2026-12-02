@@ -1,7 +1,7 @@
 /**
  * Agent tools of dsh-host-fileshare:
  *
- *   file_share         temporary download link for one file (or one dsh-hub task output)
+ *   file_share         temporary download link for one file, one folder (as a zip) or one dsh-hub task output
  *   file_upload_link   temporary upload link into one folder
  *   file_links         list links (with files received on upload links)
  *   file_link_revoke   end a link now
@@ -50,14 +50,14 @@ export function createTools({ service, cwdOf }) {
 
   define({
     name: 'file_share',
-    description: 'Make a temporary download link for one file so the user can download it in a browser or with curl instead of scp. '
+    description: 'Make a temporary download link for one file or one folder so the user can download it in a browser or with curl instead of scp. '
       + 'Give `path` (absolute, or relative to the working directory), or `hub_task` + `name` for an output file of a dsh-hub task. '
       + 'Only files inside allowed directories (the working directory, configured roots) can be shared; secrets-like names (.env, *.key, .ssh, ...) are refused. '
-      + 'Directories cannot be shared: pack them first (tar czf / zip) and share the archive. '
+      + 'A folder is downloaded as one .zip built on the fly (symlinks, node_modules, .git and denied names are left out; up to 20000 files / 3.9 GB), so there is no need to pack it first. '
       + 'Put the returned `url` in your reply exactly as returned; it is shown only this once. Default lifetime 60 minutes.',
     parameters: {
       properties: {
-        path: { type: 'string', description: 'File to share.' },
+        path: { type: 'string', description: 'File or folder to share.' },
         hub_task: { type: 'string', description: 'dsh-hub task id whose output to share (with name).' },
         name: { type: 'string', description: 'Output file name of hub_task.' },
         ttl_minutes: { type: 'number', description: 'Lifetime in minutes (default 60, max 10080 = 7 days).' },
@@ -80,6 +80,7 @@ export function createTools({ service, cwdOf }) {
           path: result.path,
           file: result.name,
           size: formatBytes(result.size),
+          ...(result.dir === true ? { folder: true, files: result.fileCount, sizeNote: 'size before compression; the zip is built when downloaded' } : {}),
           expiresAt: result.expiresAt,
           expiresIn: minutesText(result.expiresAt),
           maxDownloads: result.maxDownloads,

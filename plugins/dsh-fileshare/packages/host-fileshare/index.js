@@ -63,7 +63,7 @@ function mountRoutes(ctx, { service, store, config }) {
     }
     const connection = () => (typeof ctx.get === 'function' ? ctx.get('connection') : undefined)
     const secure = () => webServer.protocol === 'https:'
-    for (const route of createPublicRoutes({ store, logger: ctx.logger })) {
+    for (const route of createPublicRoutes({ store, logger: ctx.logger, deny: config.deny })) {
       webCtx.effect(() => webServer.register(route), `dsh-fileshare: ${route.path}`)
     }
     for (const route of createManageRoutes({ service, store, config, logger: ctx.logger, secure })) {

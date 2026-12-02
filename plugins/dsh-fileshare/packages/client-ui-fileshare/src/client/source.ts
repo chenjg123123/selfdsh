@@ -35,6 +35,9 @@ export interface LinkView {
   readonly maxBytes?: number
   readonly receivedBytes?: number
   readonly files?: readonly ReceivedFile[]
+  /** A folder shared as a zip built when downloaded. */
+  readonly dir?: boolean
+  readonly fileCount?: number
 }
 
 export interface Overview {
@@ -58,16 +61,18 @@ export interface Overview {
 /** A created link: the view plus its one-time `url` (null when no public base is known) and `path`. */
 export interface Created extends LinkView {
   readonly url: string | null
+  /** Download links: the shared file or folder on the server (`path` is the link's URL path). */
+  readonly filePath?: string
 }
 
-/** One row of the page's picker: a folder or a previewable file. */
+/** One row of the page's picker: a folder, a media file or a text-like file. */
 export interface MediaEntry {
   readonly name: string
   readonly path: string
   readonly dir: boolean
   readonly size?: number
   readonly mtime?: string
-  readonly kind?: 'video' | 'audio' | 'image'
+  readonly kind?: 'video' | 'audio' | 'image' | 'text'
   readonly mime?: string
 }
 
@@ -104,7 +109,12 @@ export function isVideoName(name: string): boolean {
 const AUDIO_EXTENSIONS = ['.mp3', '.wav', '.m4a', '.ogg', '.oga', '.flac'] as const
 const IMAGE_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif'] as const
 
-const TEXT_EXTENSIONS = ['.txt', '.log', '.md', '.csv', '.json'] as const
+/** Same list as the host's TEXT_PREVIEW_EXTS (media.js): served to the pane as plain text. */
+const TEXT_EXTENSIONS = [
+  '.txt', '.log', '.md', '.csv', '.tsv', '.json', '.jsonl', '.ndjson', '.yml', '.yaml', '.toml', '.ini', '.conf', '.cfg',
+  '.xml', '.html', '.htm', '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.css', '.sh', '.py', '.go', '.rs', '.java',
+  '.sql', '.diff', '.patch', '.srt', '.vtt',
+] as const
 
 /** Which player to open for a file name; the host refuses anything not inline-safe. */
 export function previewKindOfName(name: string): PreviewKind {
