@@ -248,7 +248,7 @@ export function stageOf(task: Pick<TaskRow, 'stage' | 'status'>): TaskStage | un
   return task.stage
 }
 
-/** A task the user can answer from the desk: a cloud task with a question open (local ones answer in their 指挥中心). */
+/** A task the user can answer from the desk: a cloud task with a question open (local ones answer in their 聊天对话). */
 export function answerable(task: Pick<TaskRow, 'status' | 'stage' | 'origin'> & Partial<Pick<TaskRow, 'question' | 'phase'>>): boolean {
   if (task.origin?.kind === 'local') return false
   if (task.status === 'waiting_input') return true

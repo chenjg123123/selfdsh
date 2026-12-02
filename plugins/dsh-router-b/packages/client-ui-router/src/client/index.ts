@@ -35,7 +35,8 @@ import { RouterPanelButton } from './RouterPanelButton.tsx'
 import { BrandMark, BrandName } from './Brand.tsx'
 import { RoutingIcon } from './RoutingIcon.tsx'
 import { CompactBoard } from './CompactBoard.tsx'
-import { WarRoomRedirect } from './WarRoomRedirect.tsx'
+import { NewChatRedirect, WarRoomRedirect } from './WarRoomRedirect.tsx'
+import { NewChatIcon } from './NewChatIcon.tsx'
 import { ModelTiers, installModelTierStyles } from './ModelTiers.tsx'
 import { boardTabs } from './board-tabs.ts'
 import { DICTIONARIES, NS } from './locales.ts'
@@ -56,6 +57,8 @@ export const TAB_KIND = 'router-board'
  * Sidebar selects the panel whose key equals the row's `id`.
  */
 export const PANEL_ID = 'router/routing'
+/** Main panel behind the 「新建对话」 Sidebar row. */
+export const NEW_CHAT_PANEL_ID = 'router/new-chat'
 
 /**
  * Services this plugin cannot work without.
@@ -132,27 +135,23 @@ interface SidebarRightLoose {
   hide?(tabId: string): void
 }
 
-/** Cached anchor id; the Host keeps one per profile. */
-let anchorId: string | undefined
-
 /**
- * Open the 指挥中心 Session.
+ * Open the current 聊天对话 Session (the Host decides which: the one last used to dispatch, or the newest).
  * @param ctx - client context.
  * @returns true once the open was issued.
  */
 async function openAnchor(ctx: ClientContext): Promise<boolean> {
   const ui = optionalService<NonNullable<ClientContext['uiWorkspace']>>(ctx, 'uiWorkspace')
   if (ui === undefined) return false
-  if (anchorId === undefined) {
-    try {
-      const response = await fetch('/api/router/anchor')
-      if (!response.ok) return false
-      const body = await response.json() as { sessionId?: unknown }
-      if (typeof body.sessionId !== 'string') return false
-      anchorId = body.sessionId
-    } catch {
-      return false
-    }
+  let anchorId: string
+  try {
+    const response = await fetch('/api/router/anchor')
+    if (!response.ok) return false
+    const body = await response.json() as { sessionId?: unknown }
+    if (typeof body.sessionId !== 'string') return false
+    anchorId = body.sessionId
+  } catch {
+    return false
   }
   try {
     ui.openSession(anchorId)
@@ -161,6 +160,82 @@ async function openAnchor(ctx: ClientContext): Promise<boolean> {
     return false
   }
 }
+
+/** Folder paths compared the way the Host reports them (no trailing slash; Windows case and slashes ignored). */
+function samePath(a: string, b: string): boolean {
+  const norm = (p: string) => {
+    const trimmed = p.replace(/[\\/]+$/, '')
+    return /^[A-Za-z]:/.test(trimmed) ? trimmed.replace(/\\/g, '/').toLowerCase() : trimmed
+  }
+  return norm(a) === norm(b)
+}
+
+/**
+ * The Workspace a new chat starts in: the one holding the current chat, else the one
+ * registered for the chat folder, else that folder registered now. That is what lets
+ * 「新建对话」 open straight into a chat you can type in, without picking a workspace.
+ * @param ctx - client context.
+ * @param current - the current chat and the folder new chats start in.
+ * @returns the Workspace id, or undefined when there is no Workspace service.
+ */
+async function chatWorkspace(ctx: ClientContext, current: { sessionId?: string; cwd?: string }): Promise<string | undefined> {
+  const workspaces = optionalService<NonNullable<ClientContext['workspaces']>>(ctx, 'workspaces')
+  if (workspaces === undefined) return undefined
+  const items = workspaces.list.getSnapshot().items
+  const holding = current.sessionId === undefined ? undefined : items.find(item => item.sessionIds.includes(current.sessionId as string))
+  if (holding !== undefined) return holding.workspaceId
+  if (current.cwd === undefined) return undefined
+  const registered = items.find(item => samePath(item.path, current.cwd as string))
+  if (registered !== undefined) return registered.workspaceId
+  if (workspaces.create === undefined) return undefined
+  return (await workspaces.create({ path: current.cwd })).workspaceId
+}
+
+/** A 「新建对话」 request in flight, so a double click starts one chat, not two. */
+let creating: Promise<boolean> | undefined
+
+/**
+ * 「新建对话」: open a fresh chat, make it the current one (unfinished tasks carry over).
+ *
+ * The chat is opened the way DSH's own 「新会话」 opens one, in the chat's Workspace, so
+ * it is ready to type in. Only without Workspace navigation does the Host start it.
+ * @param ctx - client context.
+ * @returns true once the new chat was opened.
+ */
+function newChat(ctx: ClientContext): Promise<boolean> {
+  if (creating !== undefined) return creating
+  creating = (async () => {
+    const ui = optionalService<NonNullable<ClientContext['uiWorkspace']>>(ctx, 'uiWorkspace')
+    if (ui === undefined) return false
+    const post = async (body: Record<string, unknown>) => {
+      const response = await fetch('/api/router/anchor', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+      return response.ok ? await response.json() as { sessionId?: unknown } : undefined
+    }
+    try {
+      if (ui.connectWorkspace !== undefined && ui.startSession !== undefined) {
+        const response = await fetch('/api/router/anchor')
+        const current = response.ok ? await response.json() as { sessionId?: string; cwd?: string } : {}
+        const workspaceId = await chatWorkspace(ctx, current).catch(() => undefined)
+        if (workspaceId !== undefined) {
+          const sessionId = await ui.connectWorkspace(workspaceId)
+          if (await post({ sessionId }) === undefined) return false
+          ui.startSession(workspaceId)
+          return true
+        }
+      }
+      const body = await post({})
+      if (body === undefined || typeof body.sessionId !== 'string') return false
+      ui.openSession(body.sessionId)
+      return true
+    } catch {
+      return false
+    } finally {
+      setTimeout(() => { creating = undefined }, 800)
+    }
+  })()
+  return creating
+}
+
 function applyInner(ctx: ClientContext): void {
   installStyles()
   ctx.effect(() => ctx.locale.register(NS, DICTIONARIES), 'client-ui-router: dictionaries')
@@ -176,6 +251,7 @@ function applyInner(ctx: ClientContext): void {
 
   // Header button: open the board tab, or hide it when it is the tab on show.
   const openWarRoom = (): void => { void openAnchor(ctx) }
+  const startNewChat = (): void => { void newChat(ctx) }
   const toggleBoard = (): void => {
     const right = ctx.sidebarRight as unknown as SidebarRightLoose
     const active = right.active?.()
@@ -274,7 +350,7 @@ function applyInner(ctx: ClientContext): void {
     name: 'sidebar.right.pane.tab',
     key: TAB_ID,
     locale: NS,
-    inject: () => ({ ...panelFace(), onOpenWarRoom: openWarRoom, onClose: closeBoard }),
+    inject: () => ({ ...panelFace(), onOpenWarRoom: openWarRoom, onNewChat: startNewChat, onClose: closeBoard }),
   }, CompactBoard))
 
   ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register({
@@ -299,15 +375,31 @@ function applyInner(ctx: ClientContext): void {
 
   // --- war room ---------------------------------------------------------------
 
-  // The 指挥中心 is an ordinary Session (the Host's anchor); the main column shows
+  // The 聊天对话 is an ordinary Session (the Host's anchor); the main column shows
   // it through the native conversation. The `main` panel below is only the
   // target of the Sidebar row: it opens that Session and gets out of the way.
   ctx.slots.inject('main', () => ctx.slots.register({
     name: 'main',
     key: PANEL_ID,
     locale: NS,
-    inject: () => ({ t, open: openWarRoom }),
+    inject: () => ({ t, open: openWarRoom, newChat: startNewChat }),
   }, WarRoomRedirect))
+
+  // 「新建对话」 row: a fresh chat in one click (the old one stays in the list).
+  ctx.slots.inject('main', () => ctx.slots.register({
+    name: 'main',
+    key: NEW_CHAT_PANEL_ID,
+    locale: NS,
+    inject: () => ({ t, open: openWarRoom, newChat: startNewChat }),
+  }, NewChatRedirect))
+
+  ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+    name: 'sidebar.panellist',
+    id: NEW_CHAT_PANEL_ID,
+    order: -39,
+    locale: NS,
+    label: () => t('warroom.new'),
+  }, NewChatIcon))
 
   ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
     name: 'sidebar.panellist',
@@ -328,7 +420,7 @@ function applyInner(ctx: ClientContext): void {
     order: -110,
   }, ModelTiers))
 
-  // Land on the 指挥中心 once per page load. Opening a Session before the
+  // Land on the 聊天对话 once per page load. Opening a Session before the
   // Workspace restoration runs makes that restoration stand down, so this
   // decides the first screen and nothing after it.
   ctx.effect(() => {

@@ -263,6 +263,30 @@ declare module '@deepseek-ai/cordis' {
      * @param sessionId - the Session to show.
      */
     openSession(sessionId: string): void
+    /**
+     * Resolve (reuse or create) the blank Session a new conversation in a Workspace starts with.
+     * @param workspaceId - target Workspace.
+     * @returns that Session's id.
+     */
+    connectWorkspace?(workspaceId: string): Promise<string>
+    /**
+     * Open a Workspace's blank Session as a new conversation (DSH's own 「新会话」).
+     * @param workspaceId - target Workspace.
+     */
+    startSession?(workspaceId?: string): void
+  }
+
+  /** The `ctx.workspaces` face: registered Workspaces and their Sessions. */
+  export interface WorkspacesService {
+    readonly list: {
+      getSnapshot(): { readonly items: readonly { readonly workspaceId: string; readonly path: string; readonly sessionIds: readonly string[] }[] }
+    }
+    /**
+     * Register a folder as a Workspace (idempotent for one already registered).
+     * @param input - the folder.
+     * @returns the Workspace.
+     */
+    create?(input: { path: string }): Promise<{ readonly workspaceId: string }>
   }
 
   /** Client root Context, narrowed to the services this plugin touches. */
@@ -277,6 +301,8 @@ declare module '@deepseek-ai/cordis' {
     readonly sidebarRight: SidebarRightService
     /** Workspace navigation; absent when the workspace plugin is not loaded. */
     readonly uiWorkspace?: UiWorkspaceService
+    /** Workspace registry; absent when the workspace plugin is not loaded. */
+    readonly workspaces?: WorkspacesService
     /**
      * Session catalog and projections (_source:
      * dsh-api-session-controller/src/client/contract/sessions.ts, ISessions).

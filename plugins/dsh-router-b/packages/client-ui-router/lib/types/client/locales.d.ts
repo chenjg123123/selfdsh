@@ -116,6 +116,8 @@ export declare const DICTIONARIES: {
         'todo.idle': string;
         'demand.title': string;
         'warroom.open': string;
+        'warroom.new': string;
+        'warroom.new.hint': string;
         'warroom.opening': string;
         'compact.running': string;
         'compact.queued': string;
@@ -125,6 +127,7 @@ export declare const DICTIONARIES: {
         'compact.staleGroup': string;
         'compact.calls': string;
         'compact.warroom': string;
+        'compact.newchat': string;
         'compact.noWorker': string;
         'compact.noWorkerYet': string;
         'compact.partIdle': string;
@@ -493,6 +496,8 @@ export declare const DICTIONARIES: {
         'todo.idle': string;
         'demand.title': string;
         'warroom.open': string;
+        'warroom.new': string;
+        'warroom.new.hint': string;
         'warroom.opening': string;
         'compact.running': string;
         'compact.queued': string;
@@ -502,6 +507,7 @@ export declare const DICTIONARIES: {
         'compact.staleGroup': string;
         'compact.calls': string;
         'compact.warroom': string;
+        'compact.newchat': string;
         'compact.noWorker': string;
         'compact.noWorkerYet': string;
         'compact.partIdle': string;

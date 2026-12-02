@@ -1,6 +1,6 @@
 /**
  * sync.js: local router tasks mirrored to the hub (stage, session, result), offline
- * catch-up, and hub events turned into 指挥中心 lines.
+ * catch-up, and hub events turned into 聊天对话 lines.
  */
 import assert from 'node:assert/strict'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
@@ -209,7 +209,7 @@ test('a row the hub refuses is dropped from the mirror; the others go on', async
   assert.ok(s.logger.lines.some(l => l.includes('bad not mirrored')))
 })
 
-test('stream: starts at the head; only this DSH\'s mail becomes 指挥中心 lines, the end of a run in full', async (t) => {
+test('stream: starts at the head; only this DSH\'s mail becomes 聊天对话 lines, the end of a run in full', async (t) => {
   const s = await setup(t)
   s.client.feed = { events: [], next: 7, latest: 7, reset: false }
   await s.sync.streamOnce(0)
@@ -436,7 +436,7 @@ test('stream: a decision line is not hidden by later news in the same read; an a
   s.client.feed = { events: [], next: 1, latest: 1, reset: false }
   await s.sync.streamOnce(0)
   s.client.feed = { next: 7, latest: 7, reset: false, events: [
-    // overdue (decide), then an ordinary progress line in the same read: both reach the 指挥中心, the decision first
+    // overdue (decide), then an ordinary progress line in the same read: both reach the 聊天对话, the decision first
     mail({ seq: 2, kind: 'overdue', task_id: 'o1', title: '部署', message: '95 min since it was published, due after 90 min; running' }),
     mail({ seq: 3, kind: 'progress', stage: 'started', task_id: 'o1', title: '部署', message: '还在跑' }),
     // reassigned on overdue: the requeue says why
@@ -455,7 +455,7 @@ test('stream: a decision line is not hidden by later news in the same read; an a
   assert.deepEqual(s.client.of('delivered'), [['delivered', ['o1'], 'web']])
 })
 
-// --- many tasks: nothing gets lost on the way to the 指挥中心 -----------------------------
+// --- many tasks: nothing gets lost on the way to the 聊天对话 -----------------------------
 
 test('stream: a gap in the hub\'s stream no longer swallows results; the events it still keeps are read', async (t) => {
   const s = await setup(t)

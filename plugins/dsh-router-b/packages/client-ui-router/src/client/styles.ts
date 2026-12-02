@@ -657,6 +657,7 @@ textarea.dshr-input { resize: vertical; }
   color: var(--dshr-text-3); font-size: 13px;
 }
 .dshr-redirect-text { margin: 0; }
+.dshr-redirect-actions { display: flex; gap: 8px; }
 
 .dshr-entry {
   display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border: 0; border-radius: 999px;

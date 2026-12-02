@@ -45,7 +45,7 @@
  * worker's Session on click, the board is re-read when the refresh icon is used
  * and every 3 s while anything runs (checklists live in worker logs, not in the
  * board file), long groups fold behind 更多（还有 n 条） with 已显示 n/m beside the count, and the header's `+`
- * opens the command-center chat where demands are created.
+ * opens the chat where demands are created.
  *
  * @module client-ui-router/compact-board
  */
@@ -69,6 +69,8 @@ export interface CompactBoardProps {
   readonly t: (key: string, values?: Record<string, string | number>) => string
   readonly onOpenSession?: (sessionId: string) => void
   readonly onOpenWarRoom?: () => void
+  /** 「新建对话」: start a fresh chat (unfinished tasks carry over) and open it. */
+  readonly onNewChat?: () => void
   /** Hide this panel's tab again. Absent when the shell has no right Sidebar. */
   readonly onClose?: () => void
   readonly sessions?: SessionsFace
@@ -441,6 +443,7 @@ function shortId(id: string): string {
 const CARET = 'M6 4l4 4-4 4'
 const ICON_REFRESH = 'M13 8a5 5 0 1 1-1.5-3.6M13 3v3h-3'
 const ICON_PLUS = 'M8 3v10M3 8h10'
+const ICON_CHAT_PLUS = 'M2.5 4A1.5 1.5 0 0 1 4 2.5h8A1.5 1.5 0 0 1 13.5 4v5.5A1.5 1.5 0 0 1 12 11H7l-3 2.5V11A1.5 1.5 0 0 1 2.5 9.5V4ZM8 4.6v4M6 6.6h4'
 const ICON_CLOSE = 'M4 4l8 8M12 4l-8 8'
 const ICON_BATCH = 'M3 4.5h2M3 8h2M3 11.5h2M7.5 4.5H13M7.5 8H13M7.5 11.5H13'
 
@@ -464,6 +467,10 @@ const STYLE = `${BOARD_TOKENS_CSS}
 .dshrc-ico:hover{background:var(--c-hover);color:var(--c-text)}
 .dshrc-ico:active{background:var(--c-press);color:var(--c-text)}
 .dshrc-ico svg{width:16px;height:16px;display:block}
+.dshrc-newchat{display:inline-flex;align-items:center;gap:5px;height:var(--h-ctl);padding:0 10px;border:0;border-radius:999px;background:var(--c-hover);color:var(--c-text);font:inherit;font-size:12.5px;font-weight:500;white-space:nowrap;cursor:pointer;transition:background-color .15s ease}
+.dshrc-newchat:hover{background:var(--c-press)}
+.dshrc-newchat:focus-visible{outline:2px solid var(--c-accent,#4d6bfe);outline-offset:2px}
+.dshrc-newchat svg{width:15px;height:15px;display:block}
 .dshrc-tabs{display:flex;align-items:center;gap:var(--sp-1);flex:none;padding:var(--sp-1) var(--sp-3) var(--sp-2) var(--sp-4);overflow-x:auto;scrollbar-width:none}
 .dshrc-tabs::-webkit-scrollbar{display:none}
 .dshrc-find{flex:0 1 160px;min-width:72px;height:24px;margin-left:auto;padding:0 var(--sp-2);border:0;border-radius:var(--r-pill);background:var(--c-surface);color:var(--c-text);font-size:12px}
@@ -669,7 +676,7 @@ class ExtTabBoundary extends Component<ExtTabBoundaryProps, ExtTabBoundaryState>
  * @param props - controller, translate, Session service and outward actions.
  * @returns the board.
  */
-export function CompactBoard({ controller, t, onOpenSession, onOpenWarRoom, onClose, sessions }: CompactBoardProps) {
+export function CompactBoard({ controller, t, onOpenSession, onOpenWarRoom, onNewChat, onClose, sessions }: CompactBoardProps) {
   const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot)
   const board = state.board
   const sessionFace = sessions ?? NO_SESSIONS
@@ -1388,7 +1395,7 @@ export function CompactBoard({ controller, t, onOpenSession, onOpenWarRoom, onCl
     )
   }
 
-  /** The router's latest progress notices (the same lines the command center receives). */
+  /** The router's latest progress notices (the same lines the chat receives). */
   const noticeBlock = (list: readonly NoticeView[]) => {
     if (list.length === 0) return null
     const shown = list.slice(0, 5)
@@ -1482,6 +1489,13 @@ export function CompactBoard({ controller, t, onOpenSession, onOpenWarRoom, onCl
               title={t(batchOn ? 'batch.exit' : 'batch.enter')} aria-label={t(batchOn ? 'batch.exit' : 'batch.enter')}
               onClick={() => { exitOrEnterBatch() }}>
               <Icon d={ICON_BATCH} />
+            </button>
+          )}
+          {onNewChat !== undefined && (
+            <button type="button" className="dshrc-newchat" onClick={onNewChat}
+              title={t('warroom.new.hint')} aria-label={t('warroom.new')}>
+              <Icon d={ICON_CHAT_PLUS} />
+              <span>{t('compact.newchat')}</span>
             </button>
           )}
           <ThemeButton className="dshrc-ico" pref={theme.pref} setPref={theme.setPref} t={t} />

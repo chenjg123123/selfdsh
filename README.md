@@ -1,6 +1,6 @@
-# dsh-warroom · DSH 指挥中心定制
+# dsh-warroom · DSH 聊天对话定制
 
-一套装在 DeepSeek Harness（DSH）上的插件和配套服务。装好后，DSH 的 Web 界面里会多出这些东西：指挥中心任务板、Token 用量、模型出口代理、VPN、加密密钥库，以及一个「Agent 调度」页。在这个页面上，DSH 可以把任务派给外部 agent（AWS Quick、Kiro、Claude Code、Docker 里的 worker……）去做。
+一套装在 DeepSeek Harness（DSH）上的插件和配套服务。装好后，DSH 的 Web 界面里会多出这些东西：聊天对话任务板、Token 用量、模型出口代理、VPN、加密密钥库，以及一个「Agent 调度」页。在这个页面上，DSH 可以把任务派给外部 agent（AWS Quick、Kiro、Claude Code、Docker 里的 worker……）去做。
 
 - 基线：DSH `0.2.2-rc.5`，Node >= 24.9（DSH 本身的要求），profile `web`。
 - 这**不是 DSH 的 fork**，也不含 DSH 源码。DSH 安装包一行都不改，插件通过 profile 挂进去。
@@ -14,7 +14,7 @@
 ```
 dsh-warroom/
 ├── plugins/                 6 个 DSH 插件（每个插件 = bundle + host 包 + client 包）
-│   ├── dsh-router-b/        分区路由 + 指挥中心三栏界面
+│   ├── dsh-router-b/        分区路由 + 聊天对话三栏界面
 │   ├── dsh-token-stats/     Token 用量统计
 │   ├── dsh-egress/          模型出口代理
 │   ├── dsh-vpn/             openfortivpn 管理
@@ -36,7 +36,7 @@ dsh-warroom/
 
 | 插件 | 做什么 | 必须配置什么 | 详细说明 |
 |---|---|---|---|
-| **dsh-router-b** | 按文件分区把需求路由给 worker；Web 里显示指挥中心任务板、分区负载和 worker 进度 | 把 `plugins/dsh-router-b/cordis.patch.yml` 里各分区的 `root` 改成本机真实存在的目录；安装时要加 `--disable-brand` | [plugins/dsh-router-b/README.md](plugins/dsh-router-b/README.md) |
+| **dsh-router-b** | 按文件分区把需求路由给 worker；Web 里显示聊天对话任务板、分区负载和 worker 进度 | 把 `plugins/dsh-router-b/cordis.patch.yml` 里各分区的 `root` 改成本机真实存在的目录；安装时要加 `--disable-brand` | [plugins/dsh-router-b/README.md](plugins/dsh-router-b/README.md) |
 | **dsh-token-stats** | 侧边栏显示今天的 Token 总量和按模型的拆分，可展开看 7 / 30 天 | 无需配置 | [plugins/dsh-token-stats/README.md](plugins/dsh-token-stats/README.md) |
 | **dsh-egress** | 给每个模型端点选择出口（http / https / socks5 / 直连）。出口不通时请求直接失败，不会悄悄改成直连 | 无需配置（默认全部直连，需要时在面板里添加出口） | [plugins/dsh-egress/README.md](plugins/dsh-egress/README.md) |
 | **dsh-vpn** | 管理 openfortivpn 配置、连接和断开，带看门狗，可以看连接日志 | 机器上要装 `openfortivpn`；VPN 账号在面板里录入；`localProbePort` 要和 DSH 端口一致 | [plugins/dsh-vpn/README.md](plugins/dsh-vpn/README.md) |
@@ -160,7 +160,7 @@ curl -s https://127.0.0.1:7891/v1/health                  # hub 机器：{"ok":t
 python plugins/dsh-agent-hub/scripts/agent_client.py check  # worker 机器：经代理连通 hub
 ```
 
-在 DSH 日志里应能看到 `agent-hub: 11 control tools registered ...` 和 `dsh-secrets: ... 10 tools registered`。打开 Web 界面后，应能看到指挥中心、Token、Egress、VPN、密钥看板，以及任务板上的「Agent」页签。
+在 DSH 日志里应能看到 `agent-hub: 11 control tools registered ...` 和 `dsh-secrets: ... 10 tools registered`。打开 Web 界面后，应能看到聊天对话、Token、Egress、VPN、密钥看板，以及任务板上的「Agent」页签。
 
 更完整的服务器部署流程（nginx、systemd、证书）见 [docs/README-MIGRATE.md](docs/README-MIGRATE.md)。给云端 DSH 用的 hub 部署提示词见 [docs/DEPLOY-HUB-PROMPT.md](docs/DEPLOY-HUB-PROMPT.md)。
 

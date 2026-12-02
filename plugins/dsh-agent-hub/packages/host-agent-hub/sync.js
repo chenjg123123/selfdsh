@@ -6,11 +6,11 @@
  *     (`run_here`, origin `local`, executor `dsh-self/<profile>/<partition>`),
  *     and kept up to date: stage, a progress line, the worker's session log
  *     (prompts, answers, tool calls) and the final result. So a task started
- *     here is visible to every other DSH and to the cloud 指挥中心: no task is
+ *     here is visible to every other DSH and to the cloud 聊天对话: no task is
  *     isolated on one machine.
  *  2. Stream: this DSH's mail on the hub's event stream (`/v1/ctl/events?inbox=mine`,
  *     long poll: the tasks it published, from this profile) is turned into
- *     【进度提醒】 lines in its 指挥中心 (through `hostRouter.notice`). Another DSH's tasks
+ *     【进度提醒】 lines in its 聊天对话 (through `hostRouter.notice`). Another DSH's tasks
  *     never show here (`watchAll: true` for an observer that wants the whole hub).
  *     The end of a run (completed / failed / a question) goes out whole, once per
  *     task and attempt; a task nobody took comes back here to decide (fallback_due).
@@ -36,7 +36,7 @@ const SESSION_BATCH = 200
 const TEXT_MAX = 20000
 /** How long a mirrored row may be missing from the board before its hub task is closed. */
 const ORPHAN_MS = 10 * 60_000
-/** How many tasks' last 指挥中心 line are remembered (so a repeat is never announced twice). */
+/** How many tasks' last 聊天对话 line are remembered (so a repeat is never announced twice). */
 const SAID_MAX = 300
 
 /** Hub task id of one local router row: deterministic, so a restart never registers it twice. */
@@ -161,7 +161,7 @@ export function isOwnMirror(event, controllerId, profile) {
   return event.dsh_profile === undefined || event.dsh_profile === profile
 }
 
-/** Hub stream event -> one 指挥中心 line, or undefined when it is not worth a line. */
+/** Hub stream event -> one 聊天对话 line, or undefined when it is not worth a line. */
 export function noticeOf(event) {
   const who = event.agent && event.agent !== 'dsh-self' ? `（${event.agent}）` : ''
   const title = `「${oneLine(event.title ?? event.task_id, 60)}」${who}`
@@ -182,7 +182,7 @@ export function noticeOf(event) {
     }
     case 'completed': return `${title} 完成${msg}`
     // A worker that handed the task back with a question (needs_input / partial) ends as
-    // failed on the hub; to the 指挥中心 that is a question, not a failure.
+    // failed on the hub; to the 聊天对话 that is a question, not a failure.
     case 'failed': return event.stage === 'needs_input' ? `${title} 需要回答${msg}` : `${title} 失败${msg}`
     case 'cancelled': return `${title} 已取消`
     case 'needs_input': return `${title} 需要回答${msg}`
@@ -219,14 +219,14 @@ const CATCH_UP_STATUSES = ['completed', 'failed', 'waiting_input']
 /** At most this many end lines one by one after a gap; the rest are counted in one line. */
 const CATCH_UP_LINES = 20
 
-/** Text flattened to one line (a 指挥中心 notice is one line per item), at most `max` characters. */
+/** Text flattened to one line (a 聊天对话 notice is one line per item), at most `max` characters. */
 function flat(text, max) {
   const line = String(text ?? '').replace(/\s*\r?\n\s*/g, ' / ').replace(/\s+/g, ' ').trim()
   return line.length > max ? `${line.slice(0, max - 1)}…` : line
 }
 
 /**
- * The full result of one run, as the one line the publisher's 指挥中心 gets: what came out
+ * The full result of one run, as the one line the publisher's 聊天对话 gets: what came out
  * (summary, or the question, or why it failed), the files, which attempt it was and
  * where to read the rest. `task` is the hub's task (`getTask`).
  */
@@ -434,7 +434,7 @@ export function createSync(deps) {
     }
   }
 
-  /** One read of the event stream; turns new events into 指挥中心 lines. */
+  /** One read of the event stream; turns new events into 聊天对话 lines. */
   /** This DSH's mail only, unless it watches the whole hub (`watchAll`, an observer). */
   const controllerId = () => client.config?.controllerId
   const mine = item => opts.watchAll === true || isMine(item, controllerId(), profile)
@@ -469,7 +469,7 @@ export function createSync(deps) {
         return { lines: caught.lines }
       }
     }
-    // One line per task per read: its latest news. A line the 指挥中心 already got for
+    // One line per task per read: its latest news. A line the 聊天对话 already got for
     // that task (the same words) is not sent again, also across a restart.
     const latest = new Map()
     const asks = new Map() // task id -> a question / decision line still open after later news
@@ -492,7 +492,7 @@ export function createSync(deps) {
       else finals.delete(event.task_id)
     }
     // The end of a run goes out whole (summary / question / reason, files), once per
-    // task and attempt, so the 指挥中心 never has to go and look, and never hears it twice.
+    // task and attempt, so the 聊天对话 never has to go and look, and never hears it twice.
     for (const [taskId, event] of finals) {
       // A question handed back does not count an attempt, so each one is its own event.
       const key = event.kind === 'waiting_input' ? `${taskId}#q${event.seq ?? 0}` : `${taskId}#${event.attempt ?? 0}`
@@ -547,7 +547,7 @@ export function createSync(deps) {
     }
   }
 
-  /** Tell the hub the result / question reached this 指挥中心 (the timeline's `delivered`).
+  /** Tell the hub the result / question reached this 聊天对话 (the timeline's `delivered`).
    *  Best effort: an older hub has no such route, and a miss never holds the stream up. */
   async function markDelivered(shown) {
     const router = deps.router?.()
@@ -559,7 +559,7 @@ export function createSync(deps) {
 
   /**
    * After a gap in the event stream: this DSH's tasks that finished (or put a question) since
-   * the last good read, whose end line the 指挥中心 has not had. One line each, as the stream
+   * the last good read, whose end line the 聊天对话 has not had. One line each, as the stream
    * would have sent it; a task already told is not told twice.
    */
   async function catchUp() {
@@ -606,7 +606,7 @@ export function createSync(deps) {
    * Cloud tasks that went quiet: leased or running, no news (progress, stage or
    * session upload) for `stallMinutes`. A keep-alive renews the lease but is no
    * news, so a worker stuck in a loop used to sit "进行中" for hours in silence.
-   * One 指挥中心 line per silence (「没有动静」), which it puts to the human; the task
+   * One 聊天对话 line per silence (「没有动静」), which it puts to the human; the task
    * has to move again before it is reported a second time. Tasks a DSH runs itself
    * are left to that DSH's router, which watches its own workers' logs.
    */

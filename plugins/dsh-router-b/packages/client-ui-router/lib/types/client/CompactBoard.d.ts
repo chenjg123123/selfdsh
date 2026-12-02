@@ -11,6 +11,14 @@
  * 已结束 holds 已完成, 失败, 已取消 and 已失效分区. 工作区 is the partitions' files,
  * rules, open tasks and memory ({@link WorkspacePage} in its embedded form).
  *
+ * Other plugins add tabs after those three through `board-tabs.ts`, a registry
+ * on `globalThis` (the bundles are built apart and cannot import each other).
+ * An extension tab looks exactly like a built-in one, may carry a count, and its
+ * body is the plugin's own component rendered with `{ embedded: true, onClose }`
+ * inside an error boundary, so a throwing extension costs one line, not the
+ * panel. The task-only controls (search, batch mode, the board's read error and
+ * sample-data banners) stay out of an extension tab, as search does for 工作区.
+ *
  * There used to be 接下来 and 排程任务 tabs. 接下来 only ever held queued rows,
  * which with the usual unlimited slots exist only while a staged task waits on
  * its prerequisites; 排程任务 had no producer at all (the router has no
@@ -37,7 +45,7 @@
  * worker's Session on click, the board is re-read when the refresh icon is used
  * and every 3 s while anything runs (checklists live in worker logs, not in the
  * board file), long groups fold behind 更多（还有 n 条） with 已显示 n/m beside the count, and the header's `+`
- * opens the war-room chat where demands are created.
+ * opens the chat where demands are created.
  *
  * @module client-ui-router/compact-board
  */
@@ -50,12 +58,16 @@ export interface CompactBoardProps {
     readonly t: (key: string, values?: Record<string, string | number>) => string;
     readonly onOpenSession?: (sessionId: string) => void;
     readonly onOpenWarRoom?: () => void;
+    /** 「新建对话」: start a fresh chat (unfinished tasks carry over) and open it. */
+    readonly onNewChat?: () => void;
     /** Hide this panel's tab again. Absent when the shell has no right Sidebar. */
     readonly onClose?: () => void;
     readonly sessions?: SessionsFace;
 }
-/** A tab of the segment strip. */
-export type BoardTab = 'active' | 'resolved' | 'workspace';
+/** A built-in tab of the segment strip. */
+export type BuiltinTab = 'active' | 'resolved' | 'workspace';
+/** A tab of the segment strip: built in, or `ext:<id>` registered through board-tabs.ts. */
+export type BoardTab = BuiltinTab | `ext:${string}`;
 /**
  * A status bucket rendered under one caption inside a tab.
  *
@@ -141,4 +153,4 @@ export declare function buildFamilies(tasks: readonly TaskView[], live: Readonly
  * @param props - controller, translate, Session service and outward actions.
  * @returns the board.
  */
-export declare function CompactBoard({ controller, t, onOpenSession, onOpenWarRoom, onClose, sessions }: CompactBoardProps): import("react").JSX.Element;
+export declare function CompactBoard({ controller, t, onOpenSession, onOpenWarRoom, onNewChat, onClose, sessions }: CompactBoardProps): import("react").JSX.Element;

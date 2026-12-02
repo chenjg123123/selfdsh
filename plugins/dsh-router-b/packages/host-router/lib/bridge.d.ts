@@ -40,7 +40,7 @@ export declare const VERIFY_PATH = "/api/router/verify";
 export declare const CONTROL_PATH = "/api/router/control";
 /** `POST` → enable or disable one partition. */
 export declare const PARTITION_PATH = "/api/router/partition";
-/** `GET` → the 指挥中心 anchor session id (created or resumed on demand). */
+/** `GET` → the 聊天对话 anchor session id (created or resumed on demand). */
 export declare const ANCHOR_PATH = "/api/router/anchor";
 /** `GET` → server-sent change notifications. */
 export declare const EVENTS_PATH = "/api/router/events";
@@ -270,7 +270,7 @@ export interface PublishRouted {
 export interface PublishResult {
     readonly accepted: number;
     readonly routed: readonly PublishRouted[];
-    /** The 指挥中心 session the demands were posted into. */
+    /** The 聊天对话 session the demands were posted into. */
     readonly anchorSessionId?: string;
 }
 /** The host state → panel state table. Total: every host state has a row. */
@@ -324,12 +324,23 @@ export interface BridgeDeps {
     readonly isEnabled: (name: string) => boolean;
     /** Build (and persist) the host snapshot. */
     readonly snapshot: () => Promise<RouterSnapshot>;
-    /** Post demand texts into the 指挥中心 anchor conversation. */
+    /** Post demand texts into the 聊天对话 anchor conversation. */
     readonly publish: (texts: readonly string[]) => Promise<PublishResult>;
-    /** Create or resume the anchor and return its session id. */
+    /** Create or resume the anchor and return its session id (and the folder new chats start in). */
     readonly anchor?: () => Promise<{
         sessionId: string;
         title: string;
+        cwd?: string;
+    }>;
+    /**
+     * 「新建对话」: make a fresh conversation current and carry unfinished tasks over.
+     * `sessionId` names the blank chat the page already opened; without it the Host starts one.
+     */
+    readonly newAnchor?: (sessionId?: string) => Promise<{
+        sessionId: string;
+        title: string;
+        carried: number;
+        cwd?: string;
     }>;
     /** Record a human verification decision. */
     readonly verify: (taskId: string, verdict: 'verified' | 'rejected', note: string | undefined) => Promise<{

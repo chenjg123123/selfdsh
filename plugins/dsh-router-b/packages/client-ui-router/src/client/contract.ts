@@ -360,7 +360,7 @@ export interface GroupProgressView {
   readonly complete: boolean
 }
 
-/** One progress notice the router sent to the command center. */
+/** One progress notice the router sent to the chat. */
 export interface NoticeView {
   readonly at: string
   readonly text: string

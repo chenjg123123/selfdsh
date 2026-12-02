@@ -1,5 +1,5 @@
 /**
- * 【指挥中心状态】: what is still open, re-posted to the 指挥中心 after its history is compacted.
+ * 【未完成任务】: what is still open, re-posted to the 聊天对话 after its history is compacted.
  *
  * DSH condenses an old span of the conversation into one summary once the context grows
  * past its threshold (`@deepseek-ai/dsh-compaction-basic`, `thresholdRatio`). The summary
@@ -7,14 +7,14 @@
  * still waiting on the human. The router knows both for certain: its board, and the
  * 【进度提醒】 lines that asked the human something and have not been closed since. After
  * every compaction of the anchor session it injects one short message listing them, so the
- * 指挥中心 carries on from facts rather than from the summary's recollection.
+ * 聊天对话 carries on from facts rather than from the summary's recollection.
  */
 import { isOpen } from "./board.js";
 import { closesSubject, isAskLine, noticeSubject } from "./notices.js";
 /** First line of the state message. */
-export const STATE_HEAD = '【指挥中心状态】';
+export const STATE_HEAD = '【未完成任务】';
 /** Heads of state messages posted under earlier names, still recognised so they get replaced. */
-const LEGACY_STATE_HEADS = ['【作战室状态】'];
+const LEGACY_STATE_HEADS = ['【作战室状态】', '【指挥中心状态】'];
 /** How long an unanswered question stays on the list. */
 export const ASK_TTL_MS = 48 * 60 * 60 * 1000;
 /** Most rows and questions each section lists; the rest are counted. */
@@ -53,7 +53,7 @@ export class OpenAsks {
         return [...this.bySubject.values()].map(ask => ask.line);
     }
 }
-/** Whether an inbox message is a 【指挥中心状态】 the router posted earlier (and can replace). */
+/** Whether an inbox message is a 【未完成任务】 the router posted earlier (and can replace). */
 export function isStateMessage(message) {
     if (message.role !== undefined && message.role !== 'user')
         return false;
@@ -72,13 +72,18 @@ function capped(lines) {
     const kept = lines.slice(lines.length - STATE_MAX_LINES);
     return [`- （另有 ${String(lines.length - kept.length)} 条较早的未列出）`, ...kept.map(line => `- ${line}`)];
 }
+/** Lead line after a compaction (the default). */
+export const COMPACT_INTRO = '较早的对话刚被压缩成总结。下面是压缩时还没了结的事，以这里为准（已经处理过的可以忽略；云端任务的最新情况用 task_list 查）。';
+/** Lead line in a chat just opened by 「新建对话」. */
+export const NEW_CHAT_INTRO = '这是一个新开的聊天对话。下面是之前的对话里还没了结的事，它们的结果和进度以后都会发到这里（已经处理过的可以忽略；云端任务的最新情况用 task_list 查）。';
 /**
- * The text of one 【指挥中心状态】 message, or undefined when nothing is open (then nothing
+ * The text of one 【未完成任务】 message, or undefined when nothing is open (then nothing
  * is posted: an empty list would only cost tokens).
  * @param tasks - the router board.
  * @param asks - open questions from {@link OpenAsks.list}.
+ * @param intro - lead line under the heading (after a compaction, or in a new chat).
  */
-export function compactStateText(tasks, asks) {
+export function compactStateText(tasks, asks, intro = COMPACT_INTRO) {
     const rows = tasks.filter(isLive)
         .slice()
         .sort((left, right) => Date.parse(left.createdAt) - Date.parse(right.createdAt))
@@ -90,7 +95,7 @@ export function compactStateText(tasks, asks) {
         return undefined;
     const body = [
         STATE_HEAD,
-        '较早的对话刚被压缩成总结。下面是压缩时还没了结的事，以这里为准（已经处理过的可以忽略；云端任务的最新情况用 task_list 查）。',
+        intro,
     ];
     if (rows.length > 0)
         body.push('', '本机看板上没结束的任务：', ...capped(rows));
@@ -98,14 +103,14 @@ export function compactStateText(tasks, asks) {
         body.push('', '还在等用户决定或回答的：', ...capped(asks));
     return body.join('\n');
 }
-/** Default context size (tokens) past which the router compacts the 指挥中心 itself. */
+/** Default context size (tokens) past which the router compacts the 聊天对话 itself. */
 export const ANCHOR_COMPACT_TOKENS = 300_000;
 /** Checks for idle before giving up until the next turn ends. */
 const IDLE_TRIES = 40;
 /** Pause after a failed compaction, so a broken summarizer is not retried every turn. */
 const FAILURE_PAUSE_MS = 10 * 60 * 1000;
 /**
- * Keeps the 指挥中心 under {@link AnchorCompactorDeps.threshold} tokens.
+ * Keeps the 聊天对话 under {@link AnchorCompactorDeps.threshold} tokens.
  *
  * Fed the context size of each of its replies ({@link sample}) and told when a turn ends
  * ({@link turnEnded}); once the last size is past the threshold it waits for the Agent to
@@ -123,7 +128,7 @@ export class AnchorCompactor {
     constructor(deps) {
         this.deps = deps;
     }
-    /** The context size the 指挥中心's latest model call reported. */
+    /** The context size the 聊天对话's latest model call reported. */
     sample(tokens) {
         if (tokens !== undefined)
             this.tokens = tokens;
@@ -132,7 +137,7 @@ export class AnchorCompactor {
     compacted() {
         this.tokens = 0;
     }
-    /** A turn of the 指挥中心 ended: compact soon if it has grown past the threshold. */
+    /** A turn of the 聊天对话 ended: compact soon if it has grown past the threshold. */
     turnEnded() {
         if (this.due())
             this.schedule(0);
@@ -170,7 +175,7 @@ export class AnchorCompactor {
         const engine = this.deps.engine(agent);
         if (engine === undefined) {
             if (!this.warnedNoEngine)
-                this.deps.log.warn('host-router: 指挥中心 has no compaction service; automatic compaction is off');
+                this.deps.log.warn('host-router: 聊天对话 has no compaction service; automatic compaction is off');
             this.warnedNoEngine = true;
             return;
         }
@@ -180,8 +185,8 @@ export class AnchorCompactor {
             const result = await engine.compactNow(agent, this.abort.signal);
             this.tokens = 0;
             this.deps.log.info(result === null
-                ? `host-router: 指挥中心 at ${String(before)} tokens, nothing to compact yet`
-                : `host-router: 指挥中心 at ${String(before)} tokens, compacted (~${String(result.shadowedTokenCount ?? '?')} tokens folded into a summary)`);
+                ? `host-router: 聊天对话 at ${String(before)} tokens, nothing to compact yet`
+                : `host-router: 聊天对话 at ${String(before)} tokens, compacted (~${String(result.shadowedTokenCount ?? '?')} tokens folded into a summary)`);
             if (result === null)
                 this.pausedUntil = (this.deps.now?.() ?? Date.now()) + FAILURE_PAUSE_MS;
         }
@@ -196,7 +201,7 @@ export class AnchorCompactor {
                 return;
             }
             this.pausedUntil = (this.deps.now?.() ?? Date.now()) + FAILURE_PAUSE_MS;
-            this.deps.log.warn(`host-router: could not compact the 指挥中心 (${String(before)} tokens), retrying in 10 minutes: ${String(error)}`);
+            this.deps.log.warn(`host-router: could not compact the 聊天对话 (${String(before)} tokens), retrying in 10 minutes: ${String(error)}`);
         }
         finally {
             this.running = false;

@@ -21,6 +21,7 @@ var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: tru
 // src/client/index.ts
 var index_exports = {};
 __export(index_exports, {
+  NEW_CHAT_PANEL_ID: () => NEW_CHAT_PANEL_ID,
   PANEL_ID: () => PANEL_ID,
   TAB_ID: () => TAB_ID,
   TAB_KIND: () => TAB_KIND,
@@ -1106,6 +1107,7 @@ textarea.dshr-input { resize: vertical; }
   color: var(--dshr-text-3); font-size: 13px;
 }
 .dshr-redirect-text { margin: 0; }
+.dshr-redirect-actions { display: flex; gap: 8px; }
 
 .dshr-entry {
   display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border: 0; border-radius: 999px;
@@ -2999,6 +3001,7 @@ function shortId(id) {
 var CARET2 = "M6 4l4 4-4 4";
 var ICON_REFRESH = "M13 8a5 5 0 1 1-1.5-3.6M13 3v3h-3";
 var ICON_PLUS = "M8 3v10M3 8h10";
+var ICON_CHAT_PLUS = "M2.5 4A1.5 1.5 0 0 1 4 2.5h8A1.5 1.5 0 0 1 13.5 4v5.5A1.5 1.5 0 0 1 12 11H7l-3 2.5V11A1.5 1.5 0 0 1 2.5 9.5V4ZM8 4.6v4M6 6.6h4";
 var ICON_CLOSE = "M4 4l8 8M12 4l-8 8";
 var ICON_BATCH = "M3 4.5h2M3 8h2M3 11.5h2M7.5 4.5H13M7.5 8H13M7.5 11.5H13";
 var STYLE2 = `${BOARD_TOKENS_CSS}
@@ -3015,6 +3018,10 @@ var STYLE2 = `${BOARD_TOKENS_CSS}
 .dshrc-ico:hover{background:var(--c-hover);color:var(--c-text)}
 .dshrc-ico:active{background:var(--c-press);color:var(--c-text)}
 .dshrc-ico svg{width:16px;height:16px;display:block}
+.dshrc-newchat{display:inline-flex;align-items:center;gap:5px;height:var(--h-ctl);padding:0 10px;border:0;border-radius:999px;background:var(--c-hover);color:var(--c-text);font:inherit;font-size:12.5px;font-weight:500;white-space:nowrap;cursor:pointer;transition:background-color .15s ease}
+.dshrc-newchat:hover{background:var(--c-press)}
+.dshrc-newchat:focus-visible{outline:2px solid var(--c-accent,#4d6bfe);outline-offset:2px}
+.dshrc-newchat svg{width:15px;height:15px;display:block}
 .dshrc-tabs{display:flex;align-items:center;gap:var(--sp-1);flex:none;padding:var(--sp-1) var(--sp-3) var(--sp-2) var(--sp-4);overflow-x:auto;scrollbar-width:none}
 .dshrc-tabs::-webkit-scrollbar{display:none}
 .dshrc-find{flex:0 1 160px;min-width:72px;height:24px;margin-left:auto;padding:0 var(--sp-2);border:0;border-radius:var(--r-pill);background:var(--c-surface);color:var(--c-text);font-size:12px}
@@ -3187,7 +3194,7 @@ var ExtTabBoundary = class extends import_react6.Component {
     ] });
   }
 };
-function CompactBoard({ controller, t, onOpenSession, onOpenWarRoom, onClose, sessions }) {
+function CompactBoard({ controller, t, onOpenSession, onOpenWarRoom, onNewChat, onClose, sessions }) {
   const state = (0, import_react6.useSyncExternalStore)(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
   const board = state.board;
   const sessionFace = sessions ?? NO_SESSIONS;
@@ -4027,6 +4034,20 @@ function CompactBoard({ controller, t, onOpenSession, onOpenWarRoom, onClose, se
             children: /* @__PURE__ */ (0, import_jsx_runtime8.jsx)(Icon, { d: ICON_BATCH })
           }
         ),
+        onNewChat !== void 0 && /* @__PURE__ */ (0, import_jsx_runtime8.jsxs)(
+          "button",
+          {
+            type: "button",
+            className: "dshrc-newchat",
+            onClick: onNewChat,
+            title: t("warroom.new.hint"),
+            "aria-label": t("warroom.new"),
+            children: [
+              /* @__PURE__ */ (0, import_jsx_runtime8.jsx)(Icon, { d: ICON_CHAT_PLUS }),
+              /* @__PURE__ */ (0, import_jsx_runtime8.jsx)("span", { children: t("compact.newchat") })
+            ]
+          }
+        ),
         /* @__PURE__ */ (0, import_jsx_runtime8.jsx)(ThemeButton, { className: "dshrc-ico", pref: theme.pref, setPref: theme.setPref, t }),
         /* @__PURE__ */ (0, import_jsx_runtime8.jsx)(
           "button",
@@ -4186,19 +4207,50 @@ function CompactBoard({ controller, t, onOpenSession, onOpenWarRoom, onClose, se
 // src/client/WarRoomRedirect.tsx
 var import_react7 = require("react");
 var import_jsx_runtime9 = require("react/jsx-runtime");
-function WarRoomRedirect({ t, open }) {
+function WarRoomRedirect({ t, open, newChat: newChat2 }) {
   (0, import_react7.useEffect)(() => {
     open();
   }, [open]);
   return /* @__PURE__ */ (0, import_jsx_runtime9.jsxs)("div", { className: "dshr-redirect", role: "status", children: [
     /* @__PURE__ */ (0, import_jsx_runtime9.jsx)("p", { className: "dshr-redirect-text", children: t("warroom.opening") }),
-    /* @__PURE__ */ (0, import_jsx_runtime9.jsx)("button", { type: "button", className: "dshr-btn", "data-tone": "primary", onClick: open, children: t("warroom.open") })
+    /* @__PURE__ */ (0, import_jsx_runtime9.jsxs)("div", { className: "dshr-redirect-actions", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime9.jsx)("button", { type: "button", className: "dshr-btn", "data-tone": "primary", onClick: open, children: t("warroom.open") }),
+      newChat2 !== void 0 && /* @__PURE__ */ (0, import_jsx_runtime9.jsx)("button", { type: "button", className: "dshr-btn", onClick: newChat2, title: t("warroom.new.hint"), children: t("warroom.new") })
+    ] })
+  ] });
+}
+var LOADED_AT = Date.now();
+function NewChatRedirect({ t, open, newChat: newChat2 }) {
+  (0, import_react7.useEffect)(() => {
+    if (Date.now() - LOADED_AT < 4e3) open();
+    else newChat2();
+  }, [open, newChat2]);
+  return /* @__PURE__ */ (0, import_jsx_runtime9.jsxs)("div", { className: "dshr-redirect", role: "status", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime9.jsx)("p", { className: "dshr-redirect-text", children: t("warroom.new.hint") }),
+    /* @__PURE__ */ (0, import_jsx_runtime9.jsx)("div", { className: "dshr-redirect-actions", children: /* @__PURE__ */ (0, import_jsx_runtime9.jsx)("button", { type: "button", className: "dshr-btn", "data-tone": "primary", onClick: newChat2, children: t("warroom.new") }) })
+  ] });
+}
+
+// src/client/NewChatIcon.tsx
+var import_jsx_runtime10 = require("react/jsx-runtime");
+function NewChatIcon({ size = 18, active = false }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime10.jsxs)("svg", { width: size, height: size, viewBox: "0 0 18 18", fill: "none", "aria-hidden": "true", style: { opacity: active ? 1 : 0.72 }, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime10.jsx)(
+      "path",
+      {
+        d: "M3 4.5A1.5 1.5 0 0 1 4.5 3h9A1.5 1.5 0 0 1 15 4.5v6.5a1.5 1.5 0 0 1-1.5 1.5H8l-3.2 2.6V12.5h-.3A1.5 1.5 0 0 1 3 11V4.5Z",
+        stroke: "currentColor",
+        strokeWidth: "1.4",
+        strokeLinejoin: "round"
+      }
+    ),
+    /* @__PURE__ */ (0, import_jsx_runtime10.jsx)("path", { d: "M9 5.6v4.8M6.6 8h4.8", stroke: "currentColor", strokeWidth: "1.4", strokeLinecap: "round" })
   ] });
 }
 
 // src/client/ModelTiers.tsx
 var import_react8 = require("react");
-var import_jsx_runtime10 = require("react/jsx-runtime");
+var import_jsx_runtime11 = require("react/jsx-runtime");
 var TIERS = ["easy", "medium", "hard"];
 var LABEL = { easy: "\u521D\u7EA7", medium: "\u4E2D\u7EA7", hard: "\u9AD8\u7EA7" };
 var HINT = {
@@ -4473,8 +4525,8 @@ function ModelTiers({ wide = true }) {
   if (!wide) return null;
   const auto = doc?.auto ?? true;
   const offAttr = doc !== null && !auto ? { "data-off": "" } : {};
-  return /* @__PURE__ */ (0, import_jsx_runtime10.jsxs)("div", { className: "dmt-root", "data-model-tiers": "", ref: rootRef, ...offAttr, children: [
-    /* @__PURE__ */ (0, import_jsx_runtime10.jsxs)(
+  return /* @__PURE__ */ (0, import_jsx_runtime11.jsxs)("div", { className: "dmt-root", "data-model-tiers": "", ref: rootRef, ...offAttr, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime11.jsxs)(
       "button",
       {
         type: "button",
@@ -4485,28 +4537,28 @@ function ModelTiers({ wide = true }) {
           setOpen((previous) => !previous);
         },
         children: [
-          /* @__PURE__ */ (0, import_jsx_runtime10.jsxs)("span", { className: "dmt-head", children: [
-            /* @__PURE__ */ (0, import_jsx_runtime10.jsx)("span", { className: "dmt-title", children: "\u6A21\u578B\u6863\u4F4D" }),
-            /* @__PURE__ */ (0, import_jsx_runtime10.jsx)("span", { className: "dmt-badge", ...auto ? { "data-on": "" } : {}, children: doc === null ? "\u2026" : auto ? "\u81EA\u52A8\u9009\u62E9" : "\u5DF2\u5173\u95ED" }),
-            /* @__PURE__ */ (0, import_jsx_runtime10.jsx)("span", { className: "dmt-caret", "aria-hidden": true, children: open ? "\u25BE" : "\u25B4" })
+          /* @__PURE__ */ (0, import_jsx_runtime11.jsxs)("span", { className: "dmt-head", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("span", { className: "dmt-title", children: "\u6A21\u578B\u6863\u4F4D" }),
+            /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("span", { className: "dmt-badge", ...auto ? { "data-on": "" } : {}, children: doc === null ? "\u2026" : auto ? "\u81EA\u52A8\u9009\u62E9" : "\u5DF2\u5173\u95ED" }),
+            /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("span", { className: "dmt-caret", "aria-hidden": true, children: open ? "\u25BE" : "\u25B4" })
           ] }),
-          doc === null ? /* @__PURE__ */ (0, import_jsx_runtime10.jsx)("span", { className: "dmt-note", ...msg?.bad === true ? { "data-bad": "" } : {}, children: msg?.text ?? "\u52A0\u8F7D\u4E2D\u2026" }) : /* @__PURE__ */ (0, import_jsx_runtime10.jsxs)("span", { className: "dmt-lines", children: [
+          doc === null ? /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("span", { className: "dmt-note", ...msg?.bad === true ? { "data-bad": "" } : {}, children: msg?.text ?? "\u52A0\u8F7D\u4E2D\u2026" }) : /* @__PURE__ */ (0, import_jsx_runtime11.jsxs)("span", { className: "dmt-lines", children: [
             TIERS.map((tier) => {
               const route = doc.effective[tier];
               const effort = route?.reasoningEffort;
-              return /* @__PURE__ */ (0, import_jsx_runtime10.jsxs)("span", { className: "dmt-line", title: route == null ? "" : `${optionOf(route)?.providerName ?? route.provider} \xB7 ${route.model}`, children: [
-                /* @__PURE__ */ (0, import_jsx_runtime10.jsx)("span", { className: "dmt-dot", "data-tier": tier }),
-                /* @__PURE__ */ (0, import_jsx_runtime10.jsx)("span", { className: "dmt-line-label", children: LABEL[tier] }),
-                /* @__PURE__ */ (0, import_jsx_runtime10.jsxs)("span", { className: "dmt-line-model", children: [
+              return /* @__PURE__ */ (0, import_jsx_runtime11.jsxs)("span", { className: "dmt-line", title: route == null ? "" : `${optionOf(route)?.providerName ?? route.provider} \xB7 ${route.model}`, children: [
+                /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("span", { className: "dmt-dot", "data-tier": tier }),
+                /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("span", { className: "dmt-line-label", children: LABEL[tier] }),
+                /* @__PURE__ */ (0, import_jsx_runtime11.jsxs)("span", { className: "dmt-line-model", children: [
                   labelOf(route),
                   effort === void 0 ? "" : ` \xB7 ${EFFORT_LABEL[effort] ?? effort}`
                 ] })
               ] }, tier);
             }),
-            /* @__PURE__ */ (0, import_jsx_runtime10.jsxs)("span", { className: "dmt-line", title: "\u6BCF\u4E2A\u5206\u533A\u7684 manager \u7528\u7684\u6A21\u578B", children: [
-              /* @__PURE__ */ (0, import_jsx_runtime10.jsx)("span", { className: "dmt-dot", "data-tier": "manager" }),
-              /* @__PURE__ */ (0, import_jsx_runtime10.jsx)("span", { className: "dmt-line-label", children: "Manager" }),
-              /* @__PURE__ */ (0, import_jsx_runtime10.jsxs)("span", { className: "dmt-line-model", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime11.jsxs)("span", { className: "dmt-line", title: "\u6BCF\u4E2A\u5206\u533A\u7684 manager \u7528\u7684\u6A21\u578B", children: [
+              /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("span", { className: "dmt-dot", "data-tier": "manager" }),
+              /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("span", { className: "dmt-line-label", children: "Manager" }),
+              /* @__PURE__ */ (0, import_jsx_runtime11.jsxs)("span", { className: "dmt-line-model", children: [
                 doc.managerEffective?.route === void 0 ? labelOf(doc.defaultModel) : labelOf(doc.managerEffective.route),
                 doc.managerEffective?.route?.reasoningEffort === void 0 ? "" : ` \xB7 ${EFFORT_LABEL[doc.managerEffective.route.reasoningEffort] ?? doc.managerEffective.route.reasoningEffort}`
               ] })
@@ -4515,7 +4567,7 @@ function ModelTiers({ wide = true }) {
         ]
       }
     ),
-    placement === null ? null : /* @__PURE__ */ (0, import_jsx_runtime10.jsxs)(
+    placement === null ? null : /* @__PURE__ */ (0, import_jsx_runtime11.jsxs)(
       "div",
       {
         ref: popRef,
@@ -4525,19 +4577,19 @@ function ModelTiers({ wide = true }) {
         ...offAttr,
         style: { left: placement.left, bottom: placement.bottom, width: placement.width, maxHeight: placement.maxHeight },
         children: [
-          /* @__PURE__ */ (0, import_jsx_runtime10.jsxs)("div", { className: "dmt-pop-head", children: [
-            /* @__PURE__ */ (0, import_jsx_runtime10.jsx)("span", { className: "dmt-pop-title", children: "\u6A21\u578B\u6863\u4F4D" }),
-            /* @__PURE__ */ (0, import_jsx_runtime10.jsx)("button", { type: "button", className: "dmt-close", "aria-label": "\u5173\u95ED", onClick: () => {
+          /* @__PURE__ */ (0, import_jsx_runtime11.jsxs)("div", { className: "dmt-pop-head", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("span", { className: "dmt-pop-title", children: "\u6A21\u578B\u6863\u4F4D" }),
+            /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("button", { type: "button", className: "dmt-close", "aria-label": "\u5173\u95ED", onClick: () => {
               setOpen(false);
             }, children: "\xD7" })
           ] }),
-          /* @__PURE__ */ (0, import_jsx_runtime10.jsxs)("div", { className: "dmt-pop-body", children: [
-            /* @__PURE__ */ (0, import_jsx_runtime10.jsxs)("div", { className: "dmt-switch-row", children: [
-              /* @__PURE__ */ (0, import_jsx_runtime10.jsxs)("span", { className: "dmt-switch-text", children: [
-                /* @__PURE__ */ (0, import_jsx_runtime10.jsx)("span", { className: "dmt-switch-title", children: "\u81EA\u52A8\u6309\u96BE\u5EA6\u9009\u62E9" }),
-                /* @__PURE__ */ (0, import_jsx_runtime10.jsx)("span", { className: "dmt-switch-hint", children: auto ? "\u6D3E\u4EFB\u52A1\u65F6\u5148\u5224\u65AD\u96BE\u5EA6\uFF0C\u518D\u7528\u5BF9\u5E94\u6863\u4F4D\u7684\u6A21\u578B" : `\u5DF2\u5173\u95ED\uFF1A\u6240\u6709\u4EFB\u52A1\u4F7F\u7528\u9ED8\u8BA4\u6A21\u578B ${labelOf(doc?.defaultModel)}` })
+          /* @__PURE__ */ (0, import_jsx_runtime11.jsxs)("div", { className: "dmt-pop-body", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime11.jsxs)("div", { className: "dmt-switch-row", children: [
+              /* @__PURE__ */ (0, import_jsx_runtime11.jsxs)("span", { className: "dmt-switch-text", children: [
+                /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("span", { className: "dmt-switch-title", children: "\u81EA\u52A8\u6309\u96BE\u5EA6\u9009\u62E9" }),
+                /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("span", { className: "dmt-switch-hint", children: auto ? "\u6D3E\u4EFB\u52A1\u65F6\u5148\u5224\u65AD\u96BE\u5EA6\uFF0C\u518D\u7528\u5BF9\u5E94\u6863\u4F4D\u7684\u6A21\u578B" : `\u5DF2\u5173\u95ED\uFF1A\u6240\u6709\u4EFB\u52A1\u4F7F\u7528\u9ED8\u8BA4\u6A21\u578B ${labelOf(doc?.defaultModel)}` })
               ] }),
-              /* @__PURE__ */ (0, import_jsx_runtime10.jsx)(
+              /* @__PURE__ */ (0, import_jsx_runtime11.jsx)(
                 "button",
                 {
                   type: "button",
@@ -4553,17 +4605,17 @@ function ModelTiers({ wide = true }) {
                 }
               )
             ] }),
-            doc === null ? /* @__PURE__ */ (0, import_jsx_runtime10.jsx)("div", { className: "dmt-note", children: "\u52A0\u8F7D\u4E2D\u2026" }) : TIERS.map((tier) => {
+            doc === null ? /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("div", { className: "dmt-note", children: "\u52A0\u8F7D\u4E2D\u2026" }) : TIERS.map((tier) => {
               const route = doc.effective[tier];
               const option = optionOf(route);
               const efforts = option?.efforts ?? [];
               const saved = doc.saved[tier] !== void 0;
-              return /* @__PURE__ */ (0, import_jsx_runtime10.jsxs)("div", { className: "dmt-tier", "data-tier-block": tier, children: [
-                /* @__PURE__ */ (0, import_jsx_runtime10.jsxs)("div", { className: "dmt-tier-head", children: [
-                  /* @__PURE__ */ (0, import_jsx_runtime10.jsx)("span", { className: "dmt-dot", "data-tier": tier }),
-                  /* @__PURE__ */ (0, import_jsx_runtime10.jsx)("span", { className: "dmt-tier-name", children: LABEL[tier] }),
-                  /* @__PURE__ */ (0, import_jsx_runtime10.jsx)("span", { className: "dmt-tier-hint", title: HINT[tier], children: HINT[tier] }),
-                  saved ? /* @__PURE__ */ (0, import_jsx_runtime10.jsx)(
+              return /* @__PURE__ */ (0, import_jsx_runtime11.jsxs)("div", { className: "dmt-tier", "data-tier-block": tier, children: [
+                /* @__PURE__ */ (0, import_jsx_runtime11.jsxs)("div", { className: "dmt-tier-head", children: [
+                  /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("span", { className: "dmt-dot", "data-tier": tier }),
+                  /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("span", { className: "dmt-tier-name", children: LABEL[tier] }),
+                  /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("span", { className: "dmt-tier-hint", title: HINT[tier], children: HINT[tier] }),
+                  saved ? /* @__PURE__ */ (0, import_jsx_runtime11.jsx)(
                     "button",
                     {
                       type: "button",
@@ -4574,10 +4626,10 @@ function ModelTiers({ wide = true }) {
                       },
                       children: "\u6062\u590D\u9ED8\u8BA4"
                     }
-                  ) : /* @__PURE__ */ (0, import_jsx_runtime10.jsx)("span", { className: "dmt-tag", children: "\u9ED8\u8BA4" })
+                  ) : /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("span", { className: "dmt-tag", children: "\u9ED8\u8BA4" })
                 ] }),
-                /* @__PURE__ */ (0, import_jsx_runtime10.jsxs)("div", { className: "dmt-fields", ...efforts.length === 0 ? { "data-single": "" } : {}, children: [
-                  /* @__PURE__ */ (0, import_jsx_runtime10.jsxs)(
+                /* @__PURE__ */ (0, import_jsx_runtime11.jsxs)("div", { className: "dmt-fields", ...efforts.length === 0 ? { "data-single": "" } : {}, children: [
+                  /* @__PURE__ */ (0, import_jsx_runtime11.jsxs)(
                     "select",
                     {
                       className: "dmt-select",
@@ -4594,12 +4646,12 @@ function ModelTiers({ wide = true }) {
                         }, `${LABEL[tier]}\u5DF2\u6539\u4E3A ${shortName(next.name)}\uFF0C\u4E0B\u4E00\u4E2A\u4EFB\u52A1\u751F\u6548`);
                       },
                       children: [
-                        option === void 0 ? /* @__PURE__ */ (0, import_jsx_runtime10.jsx)("option", { value: keyOf(route), children: route == null ? "\uFF08\u9ED8\u8BA4\u6A21\u578B\uFF09" : `${route.model}\uFF08\u4E0D\u53EF\u7528\uFF09` }) : null,
-                        groups.map((group) => /* @__PURE__ */ (0, import_jsx_runtime10.jsx)("optgroup", { label: group.name, children: group.models.map((entry) => /* @__PURE__ */ (0, import_jsx_runtime10.jsx)("option", { value: keyOf(entry), children: shortName(entry.name) }, keyOf(entry))) }, group.name))
+                        option === void 0 ? /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("option", { value: keyOf(route), children: route == null ? "\uFF08\u9ED8\u8BA4\u6A21\u578B\uFF09" : `${route.model}\uFF08\u4E0D\u53EF\u7528\uFF09` }) : null,
+                        groups.map((group) => /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("optgroup", { label: group.name, children: group.models.map((entry) => /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("option", { value: keyOf(entry), children: shortName(entry.name) }, keyOf(entry))) }, group.name))
                       ]
                     }
                   ),
-                  efforts.length === 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime10.jsxs)(
+                  efforts.length === 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime11.jsxs)(
                     "select",
                     {
                       className: "dmt-select",
@@ -4615,8 +4667,8 @@ function ModelTiers({ wide = true }) {
                         }, `${LABEL[tier]}\u63A8\u7406\u5F3A\u5EA6\u5DF2\u4FDD\u5B58`);
                       },
                       children: [
-                        /* @__PURE__ */ (0, import_jsx_runtime10.jsx)("option", { value: "", children: "\u63A8\u7406\uFF1A\u9ED8\u8BA4" }),
-                        efforts.map((effort) => /* @__PURE__ */ (0, import_jsx_runtime10.jsx)("option", { value: effort, children: `\u63A8\u7406\uFF1A${EFFORT_LABEL[effort] ?? effort}` }, effort))
+                        /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("option", { value: "", children: "\u63A8\u7406\uFF1A\u9ED8\u8BA4" }),
+                        efforts.map((effort) => /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("option", { value: effort, children: `\u63A8\u7406\uFF1A${EFFORT_LABEL[effort] ?? effort}` }, effort))
                       ]
                     }
                   )
@@ -4627,12 +4679,12 @@ function ModelTiers({ wide = true }) {
               const choice = doc.manager ?? "strongest";
               const value = choice === "strongest" ? STRONGEST : choice === "inherit" ? INHERIT : keyOf(choice);
               const effective = doc.managerEffective;
-              return /* @__PURE__ */ (0, import_jsx_runtime10.jsxs)("div", { className: "dmt-tier", "data-tier-block": "manager", children: [
-                /* @__PURE__ */ (0, import_jsx_runtime10.jsxs)("div", { className: "dmt-tier-head", children: [
-                  /* @__PURE__ */ (0, import_jsx_runtime10.jsx)("span", { className: "dmt-dot", "data-tier": "manager" }),
-                  /* @__PURE__ */ (0, import_jsx_runtime10.jsx)("span", { className: "dmt-tier-name", children: "Manager" }),
-                  /* @__PURE__ */ (0, import_jsx_runtime10.jsx)("span", { className: "dmt-tier-hint", title: "\u6BCF\u4E2A\u5206\u533A\u7684 manager \u8D1F\u8D23\u62C6\u4EFB\u52A1\u3001\u6392\u987A\u5E8F\u3001\u8BB0\u4F4F\u5206\u533A\u505A\u8FC7\u4EC0\u4E48", children: "\u62C6\u4EFB\u52A1\u3001\u6392\u987A\u5E8F\u3001\u8BB0\u4F4F\u5206\u533A\u5386\u53F2" }),
-                  choice === "strongest" ? /* @__PURE__ */ (0, import_jsx_runtime10.jsx)("span", { className: "dmt-tag", children: "\u9ED8\u8BA4" }) : /* @__PURE__ */ (0, import_jsx_runtime10.jsx)(
+              return /* @__PURE__ */ (0, import_jsx_runtime11.jsxs)("div", { className: "dmt-tier", "data-tier-block": "manager", children: [
+                /* @__PURE__ */ (0, import_jsx_runtime11.jsxs)("div", { className: "dmt-tier-head", children: [
+                  /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("span", { className: "dmt-dot", "data-tier": "manager" }),
+                  /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("span", { className: "dmt-tier-name", children: "Manager" }),
+                  /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("span", { className: "dmt-tier-hint", title: "\u6BCF\u4E2A\u5206\u533A\u7684 manager \u8D1F\u8D23\u62C6\u4EFB\u52A1\u3001\u6392\u987A\u5E8F\u3001\u8BB0\u4F4F\u5206\u533A\u505A\u8FC7\u4EC0\u4E48", children: "\u62C6\u4EFB\u52A1\u3001\u6392\u987A\u5E8F\u3001\u8BB0\u4F4F\u5206\u533A\u5386\u53F2" }),
+                  choice === "strongest" ? /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("span", { className: "dmt-tag", children: "\u9ED8\u8BA4" }) : /* @__PURE__ */ (0, import_jsx_runtime11.jsx)(
                     "button",
                     {
                       type: "button",
@@ -4645,7 +4697,7 @@ function ModelTiers({ wide = true }) {
                     }
                   )
                 ] }),
-                /* @__PURE__ */ (0, import_jsx_runtime10.jsx)("div", { className: "dmt-fields", "data-single": "", children: /* @__PURE__ */ (0, import_jsx_runtime10.jsxs)(
+                /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("div", { className: "dmt-fields", "data-single": "", children: /* @__PURE__ */ (0, import_jsx_runtime11.jsxs)(
                   "select",
                   {
                     className: "dmt-select",
@@ -4672,17 +4724,17 @@ function ModelTiers({ wide = true }) {
                       );
                     },
                     children: [
-                      /* @__PURE__ */ (0, import_jsx_runtime10.jsx)("option", { value: STRONGEST, children: "\u81EA\u52A8\u9009\u6700\u5F3A" }),
-                      /* @__PURE__ */ (0, import_jsx_runtime10.jsx)("option", { value: INHERIT, children: "\u8DDF\u968F\u9ED8\u8BA4\u6A21\u578B" }),
-                      groups.map((group) => /* @__PURE__ */ (0, import_jsx_runtime10.jsx)("optgroup", { label: group.name, children: group.models.map((entry) => /* @__PURE__ */ (0, import_jsx_runtime10.jsx)("option", { value: keyOf(entry), children: shortName(entry.name) }, keyOf(entry))) }, group.name))
+                      /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("option", { value: STRONGEST, children: "\u81EA\u52A8\u9009\u6700\u5F3A" }),
+                      /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("option", { value: INHERIT, children: "\u8DDF\u968F\u9ED8\u8BA4\u6A21\u578B" }),
+                      groups.map((group) => /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("optgroup", { label: group.name, children: group.models.map((entry) => /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("option", { value: keyOf(entry), children: shortName(entry.name) }, keyOf(entry))) }, group.name))
                     ]
                   }
                 ) }),
-                /* @__PURE__ */ (0, import_jsx_runtime10.jsx)("div", { className: "dmt-switch-hint", "data-manager-effective": "", children: effective === void 0 ? "\u5BBF\u4E3B\u8FD8\u6CA1\u66F4\u65B0\uFF0Cmanager \u6682\u65F6\u8DDF\u968F\u9ED8\u8BA4\u6A21\u578B" : `\u5B9E\u9645\u4F7F\u7528\uFF1A${effective.route === void 0 ? labelOf(doc.defaultModel) : labelOf(effective.route)}${effective.route?.reasoningEffort === void 0 ? "" : ` \xB7 \u63A8\u7406${EFFORT_LABEL[effective.route.reasoningEffort] ?? effective.route.reasoningEffort}`}\uFF08${MANAGER_SOURCE[effective.source] ?? effective.source}\uFF09` })
+                /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("div", { className: "dmt-switch-hint", "data-manager-effective": "", children: effective === void 0 ? "\u5BBF\u4E3B\u8FD8\u6CA1\u66F4\u65B0\uFF0Cmanager \u6682\u65F6\u8DDF\u968F\u9ED8\u8BA4\u6A21\u578B" : `\u5B9E\u9645\u4F7F\u7528\uFF1A${effective.route === void 0 ? labelOf(doc.defaultModel) : labelOf(effective.route)}${effective.route?.reasoningEffort === void 0 ? "" : ` \xB7 \u63A8\u7406${EFFORT_LABEL[effective.route.reasoningEffort] ?? effective.route.reasoningEffort}`}\uFF08${MANAGER_SOURCE[effective.source] ?? effective.source}\uFF09` })
               ] });
             })()
           ] }),
-          /* @__PURE__ */ (0, import_jsx_runtime10.jsx)("div", { className: "dmt-pop-foot", ...msg?.bad === true ? { "data-bad": "" } : {}, children: msg?.text ?? "\u4FEE\u6539\u7ACB\u5373\u4FDD\u5B58\uFF0C\u4ECE\u4E0B\u4E00\u4E2A\u6D3E\u51FA\u7684\u4EFB\u52A1\u5F00\u59CB\u751F\u6548" })
+          /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("div", { className: "dmt-pop-foot", ...msg?.bad === true ? { "data-bad": "" } : {}, children: msg?.text ?? "\u4FEE\u6539\u7ACB\u5373\u4FDD\u5B58\uFF0C\u4ECE\u4E0B\u4E00\u4E2A\u6D3E\u51FA\u7684\u4EFB\u52A1\u5F00\u59CB\u751F\u6548" })
         ]
       }
     )
@@ -4725,7 +4777,7 @@ var zh = {
   "lane.rejected.hint": "\u5931\u8D25\u6216\u5DF2\u53D6\u6D88",
   "lane.reported.hint": "worker \u5DF2\u5B8C\u6210\u5E76\u6C47\u62A5",
   "lane.scheduled.hint": "\u5230\u70B9\u624D\u6D3E",
-  "lane.verified.hint": "worker \u5DF2\u5B8C\u6210\u5E76\u6C47\u62A5\uFF0C\u7ED3\u679C\u5728\u6307\u6325\u4E2D\u5FC3\u5BF9\u8BDD\u91CC",
+  "lane.verified.hint": "worker \u5DF2\u5B8C\u6210\u5E76\u6C47\u62A5\uFF0C\u7ED3\u679C\u5728\u804A\u5929\u5BF9\u8BDD\u91CC",
   "roster.title": "\u5206\u533A\u82B1\u540D\u518C",
   "roster.manager": "manager",
   "roster.workers": "{count} worker",
@@ -4796,9 +4848,11 @@ var zh = {
   "todo.progress": "{done}/{total}",
   "todo.current": "\u6B63\u5728\u505A\uFF1A{content}",
   "todo.idle": "\u6CA1\u6709\u8FDB\u884C\u4E2D\u7684\u6B65\u9AA4",
-  "demand.title": "\u5BF9\u6307\u6325\u4E2D\u5FC3\u8BF4",
-  "warroom.open": "\u6253\u5F00\u6307\u6325\u4E2D\u5FC3\u5BF9\u8BDD",
-  "warroom.opening": "\u6B63\u5728\u6253\u5F00\u6307\u6325\u4E2D\u5FC3\u5BF9\u8BDD\u2026",
+  "demand.title": "\u5728\u804A\u5929\u91CC\u8BF4",
+  "warroom.open": "\u6253\u5F00\u804A\u5929\u5BF9\u8BDD",
+  "warroom.new": "\u65B0\u5EFA\u5BF9\u8BDD",
+  "warroom.new.hint": "\u5F00\u4E00\u4E2A\u65B0\u7684\u804A\u5929\u5BF9\u8BDD\uFF1B\u6CA1\u505A\u5B8C\u7684\u4EFB\u52A1\u4F1A\u63A5\u5230\u65B0\u5BF9\u8BDD\u91CC",
+  "warroom.opening": "\u6B63\u5728\u6253\u5F00\u804A\u5929\u5BF9\u8BDD\u2026",
   "compact.running": "\u8FDB\u884C\u4E2D",
   "compact.queued": "\u6392\u961F",
   "compact.done": "\u5DF2\u5B8C\u6210",
@@ -4806,7 +4860,8 @@ var zh = {
   "compact.history": "\u5386\u53F2 {n} \u6761",
   "compact.staleGroup": "\u5DF2\u5931\u6548\u5206\u533A",
   "compact.calls": "\u5DF2\u8C03\u7528\u5DE5\u5177 {n} \u6B21",
-  "compact.warroom": "\u6307\u6325\u4E2D\u5FC3",
+  "compact.warroom": "\u6253\u5F00\u804A\u5929\u5BF9\u8BDD",
+  "compact.newchat": "\u65B0\u5EFA\u5BF9\u8BDD",
   "compact.noWorker": "\u6CA1\u6709\u6D3E\u51FA worker",
   "compact.noWorkerYet": "\u6B63\u5728\u6D3E worker\u2026",
   "compact.partIdle": "\u6682\u65E0\u4EFB\u52A1",
@@ -4852,12 +4907,12 @@ var zh = {
   "compact.familyTotal": "\u6309\u4EFB\u52A1\u65CF\u8BA1\u6570\uFF1A{n} \u4E2A\u4EFB\u52A1",
   "board.close": "\u5173\u95ED\u9762\u677F",
   "board.newTask": "\u65B0\u5EFA\u4EFB\u52A1",
-  "demand.placeholder": "\u50CF\u804A\u5929\u4E00\u6837\u8BF4\u4F60\u7684\u4EFB\u52A1\uFF0C\u53D1\u5230\u6307\u6325\u4E2D\u5FC3\u5BF9\u8BDD\n\u4F8B\u5982\uFF1A\u5E2E\u6211\u6253\u5F00 https://example.com \u622A\u4E2A\u56FE",
+  "demand.placeholder": "\u50CF\u804A\u5929\u4E00\u6837\u8BF4\u4F60\u7684\u4EFB\u52A1\uFF0C\u53D1\u5230\u804A\u5929\u5BF9\u8BDD\n\u4F8B\u5982\uFF1A\u5E2E\u6211\u6253\u5F00 https://example.com \u622A\u4E2A\u56FE",
   "demand.submit": "\u53D1\u9001",
   "demand.submitting": "\u53D1\u9001\u4E2D\u2026",
-  "demand.hint": "\u53D1\u5230\u6307\u6325\u4E2D\u5FC3 \xB7 \u7531\u5B83\u6D3E\u7ED9\u5206\u533A\uFF0C\u505A\u5B8C\u5728\u5BF9\u8BDD\u91CC\u56DE\u590D",
+  "demand.hint": "\u53D1\u5230\u804A\u5929\u5BF9\u8BDD \xB7 \u7531\u5B83\u6D3E\u7ED9\u5206\u533A\uFF0C\u505A\u5B8C\u5728\u5BF9\u8BDD\u91CC\u56DE\u590D",
   "demand.empty": "\u5148\u5199\u4E00\u6761\u9700\u6C42",
-  "demand.published": "\u5DF2\u53D1\u5230\u6307\u6325\u4E2D\u5FC3\uFF0C\u7ED3\u679C\u4F1A\u5728\u5BF9\u8BDD\u91CC\u56DE\u590D",
+  "demand.published": "\u5DF2\u53D1\u5230\u804A\u5929\u5BF9\u8BDD\uFF0C\u7ED3\u679C\u4F1A\u5728\u5BF9\u8BDD\u91CC\u56DE\u590D",
   "demand.unrouted": "\u5F85\u5B9A\u5206\u533A",
   "artifact.title": "\u4EA7\u7269",
   "artifact.download": "\u4E0B\u8F7D",
@@ -5104,7 +5159,7 @@ var en = {
   "lane.rejected.hint": "failed or cancelled",
   "lane.reported.hint": "worker finished and reported",
   "lane.scheduled.hint": "dispatched at its start time",
-  "lane.verified.hint": "worker finished; the report is in the command center chat",
+  "lane.verified.hint": "worker finished; the report is in the chat",
   "roster.title": "Partitions",
   "roster.manager": "manager",
   "roster.workers": "{count} workers",
@@ -5175,9 +5230,11 @@ var en = {
   "todo.progress": "{done}/{total}",
   "todo.current": "Now: {content}",
   "todo.idle": "no step in progress",
-  "demand.title": "Tell the command center",
-  "warroom.open": "Open command center chat",
-  "warroom.opening": "Opening the command center chat\u2026",
+  "demand.title": "Say it in the chat",
+  "warroom.open": "Open chat",
+  "warroom.new": "New chat",
+  "warroom.new.hint": "Start a new chat; unfinished tasks carry over to it",
+  "warroom.opening": "Opening the chat\u2026",
   "compact.running": "Running",
   "compact.queued": "Queued",
   "compact.done": "Done",
@@ -5185,7 +5242,8 @@ var en = {
   "compact.history": "History ({n})",
   "compact.staleGroup": "Removed partitions",
   "compact.calls": "{n} tool calls",
-  "compact.warroom": "Command center",
+  "compact.warroom": "Open chat",
+  "compact.newchat": "New chat",
   "compact.noWorker": "No worker dispatched",
   "compact.noWorkerYet": "Dispatching a worker\u2026",
   "compact.partIdle": "No tasks",
@@ -5234,9 +5292,9 @@ var en = {
   "demand.placeholder": "One demand per line; the router picks the partition\nfor example: make the failing go build cases pass",
   "demand.submit": "Post",
   "demand.submitting": "Posting\u2026",
-  "demand.hint": "sent to the command center chat, which dispatches and replies",
+  "demand.hint": "sent to the chat, which dispatches and replies",
   "demand.empty": "Write a demand first",
-  "demand.published": "sent to the command center; the reply arrives in the chat",
+  "demand.published": "sent to the chat; the reply arrives there",
   "demand.unrouted": "partition pending",
   "artifact.title": "Artifacts",
   "artifact.download": "Download",
@@ -5786,6 +5844,7 @@ function resolveSource(factory) {
 var TAB_ID = "dsh-client-ui-router/board";
 var TAB_KIND = "router-board";
 var PANEL_ID = "router/routing";
+var NEW_CHAT_PANEL_ID = "router/new-chat";
 var inject = ["slots", "locale", "sidebarRightTabs", "sidebarRight"];
 function boardTabDefinition(t) {
   return {
@@ -5814,20 +5873,18 @@ function safeGet(read) {
     return void 0;
   }
 }
-var anchorId;
 async function openAnchor(ctx) {
   const ui = optionalService(ctx, "uiWorkspace");
   if (ui === void 0) return false;
-  if (anchorId === void 0) {
-    try {
-      const response = await fetch("/api/router/anchor");
-      if (!response.ok) return false;
-      const body = await response.json();
-      if (typeof body.sessionId !== "string") return false;
-      anchorId = body.sessionId;
-    } catch {
-      return false;
-    }
+  let anchorId;
+  try {
+    const response = await fetch("/api/router/anchor");
+    if (!response.ok) return false;
+    const body = await response.json();
+    if (typeof body.sessionId !== "string") return false;
+    anchorId = body.sessionId;
+  } catch {
+    return false;
   }
   try {
     ui.openSession(anchorId);
@@ -5835,6 +5892,61 @@ async function openAnchor(ctx) {
   } catch {
     return false;
   }
+}
+function samePath(a, b) {
+  const norm = (p) => {
+    const trimmed = p.replace(/[\\/]+$/, "");
+    return /^[A-Za-z]:/.test(trimmed) ? trimmed.replace(/\\/g, "/").toLowerCase() : trimmed;
+  };
+  return norm(a) === norm(b);
+}
+async function chatWorkspace(ctx, current) {
+  const workspaces = optionalService(ctx, "workspaces");
+  if (workspaces === void 0) return void 0;
+  const items = workspaces.list.getSnapshot().items;
+  const holding = current.sessionId === void 0 ? void 0 : items.find((item) => item.sessionIds.includes(current.sessionId));
+  if (holding !== void 0) return holding.workspaceId;
+  if (current.cwd === void 0) return void 0;
+  const registered = items.find((item) => samePath(item.path, current.cwd));
+  if (registered !== void 0) return registered.workspaceId;
+  if (workspaces.create === void 0) return void 0;
+  return (await workspaces.create({ path: current.cwd })).workspaceId;
+}
+var creating;
+function newChat(ctx) {
+  if (creating !== void 0) return creating;
+  creating = (async () => {
+    const ui = optionalService(ctx, "uiWorkspace");
+    if (ui === void 0) return false;
+    const post = async (body) => {
+      const response = await fetch("/api/router/anchor", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+      return response.ok ? await response.json() : void 0;
+    };
+    try {
+      if (ui.connectWorkspace !== void 0 && ui.startSession !== void 0) {
+        const response = await fetch("/api/router/anchor");
+        const current = response.ok ? await response.json() : {};
+        const workspaceId = await chatWorkspace(ctx, current).catch(() => void 0);
+        if (workspaceId !== void 0) {
+          const sessionId = await ui.connectWorkspace(workspaceId);
+          if (await post({ sessionId }) === void 0) return false;
+          ui.startSession(workspaceId);
+          return true;
+        }
+      }
+      const body = await post({});
+      if (body === void 0 || typeof body.sessionId !== "string") return false;
+      ui.openSession(body.sessionId);
+      return true;
+    } catch {
+      return false;
+    } finally {
+      setTimeout(() => {
+        creating = void 0;
+      }, 800);
+    }
+  })();
+  return creating;
 }
 function applyInner(ctx) {
   installStyles();
@@ -5844,6 +5956,9 @@ function applyInner(ctx) {
   ctx.effect(() => boardTabs().consume("dsh-router-b"), "client-ui-router: board extension tabs");
   const openWarRoom = () => {
     void openAnchor(ctx);
+  };
+  const startNewChat = () => {
+    void newChat(ctx);
   };
   const toggleBoard = () => {
     const right = ctx.sidebarRight;
@@ -5918,7 +6033,7 @@ function applyInner(ctx) {
     name: "sidebar.right.pane.tab",
     key: TAB_ID,
     locale: NS,
-    inject: () => ({ ...panelFace(), onOpenWarRoom: openWarRoom, onClose: closeBoard })
+    inject: () => ({ ...panelFace(), onOpenWarRoom: openWarRoom, onNewChat: startNewChat, onClose: closeBoard })
   }, CompactBoard));
   ctx.slots.inject("sidebar.right.pane.tab.title", () => ctx.slots.register({
     name: "sidebar.right.pane.tab.title",
@@ -5941,8 +6056,21 @@ function applyInner(ctx) {
     name: "main",
     key: PANEL_ID,
     locale: NS,
-    inject: () => ({ t, open: openWarRoom })
+    inject: () => ({ t, open: openWarRoom, newChat: startNewChat })
   }, WarRoomRedirect));
+  ctx.slots.inject("main", () => ctx.slots.register({
+    name: "main",
+    key: NEW_CHAT_PANEL_ID,
+    locale: NS,
+    inject: () => ({ t, open: openWarRoom, newChat: startNewChat })
+  }, NewChatRedirect));
+  ctx.slots.inject("sidebar.panellist", () => ctx.slots.register({
+    name: "sidebar.panellist",
+    id: NEW_CHAT_PANEL_ID,
+    order: -39,
+    locale: NS,
+    label: () => t("warroom.new")
+  }, NewChatIcon));
   ctx.slots.inject("sidebar.panellist", () => ctx.slots.register({
     name: "sidebar.panellist",
     id: PANEL_ID,

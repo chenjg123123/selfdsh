@@ -181,7 +181,7 @@
 
 ## 9. 主界面改造（层 2 + 层 1，2026-11-19）
 
-> **2026-11-19 晚：指挥中心已撤掉。** 用户看了实际效果后判断"太搞笑了，就聊天窗口就好"。
+> **2026-11-19 晚：聊天对话已撤掉。** 用户看了实际效果后判断"太搞笑了，就聊天窗口就好"。
 > 主面板回到原生 `conversation`，`main` key 与 `sidebar.panellist` 行全部移除，
 > `WarRoom.tsx` / `WarRoomIcon.tsx` 已删除，`panel.warroom` 文案一并清掉。
 > 品牌（Team）保留。UI 改造改为在**右侧任务面板**上做，见 §9.5。
@@ -197,7 +197,7 @@
 
 | 改动 | 文件 |
 |---|---|
-| 新增 `main` keyed 面板「指挥中心」 | `client-ui-router/src/client/WarRoom.tsx` |
+| 新增 `main` keyed 面板「聊天对话」 | `client-ui-router/src/client/WarRoom.tsx` |
 | 左栏导航行图标 | `WarRoomIcon.tsx`（`sidebar.panellist`，`id` = `router/war-room`） |
 | 品牌替换（机会式） | `Brand.tsx`：`BrandMark` / `BrandName`，名字是常量 `PRODUCT_NAME = 'Team'` |
 | 注册 | `src/client/index.ts`：`main` + `sidebar.panellist` + 两个 brand 座位 |
@@ -207,14 +207,14 @@
 
 - `main` 是 **keyed** 座位，加一个 key 是在聊天旁边**并存**，不是替换。聊天仍在 key `conversation`，左栏一点就回去。
 - 左栏行的 `id` 必须等于 main 的 key，这是"点行切面板"的绑定方式（照 `ui-schedule` 的写法）。
-- 注册完调 `layout.selectPanel(PANEL_ID)` 让指挥中心成为默认屏幕；失败被吞（layout 可能还没承认这个 key），不影响注册。
+- 注册完调 `layout.selectPanel(PANEL_ID)` 让聊天对话成为默认屏幕；失败被吞（layout 可能还没承认这个 key），不影响注册。
 - 品牌注册包在 try/catch 里：官方 brand 没停用时座位被占、注册抛错，此时**静默保留官方品牌**，插件本身不受影响。这样"换不换皮"由 profile 的一行配置决定。
 
 ### 9.3 服务器上已生效（实测）
 
 - `/root/.dsh/profiles/web/cordis.patch.yml` 加了 `- id: ui-brand-official / disabled: true`，备份在同目录 `cordis.patch.yml.bak-brand-20261119`。
-- 隧道打开页面：左栏显示 **Team** 标记，导航出现 **War room**，主区是**指挥中心**，数据真实（`3 workspaces · 0 running · 2 queued · 1 waiting on you`）。
-- **未做**：本机 desktop profile 没有停用官方 brand，也没重启，所以本机仍是旧外观（指挥中心可用）。
+- 隧道打开页面：左栏显示 **Team** 标记，导航出现 **War room**，主区是**聊天对话**，数据真实（`3 workspaces · 0 running · 2 queued · 1 waiting on you`）。
+- **未做**：本机 desktop profile 没有停用官方 brand，也没重启，所以本机仍是旧外观（聊天对话可用）。
 
 ### 9.4 构建踩坑：TS5056
 
@@ -232,9 +232,9 @@ node scripts/build-host.mjs
 
 ### 9.5 右栏面板的 UI 优化（2026-11-19 晚）
 
-指挥中心撤掉后，插件真正露脸的只有右侧面板，改动集中在那里。
+聊天对话撤掉后，插件真正露脸的只有右侧面板，改动集中在那里。
 
-**命名**：面板名从「任务面板 / Tasks」改成 **Routing / 路由**（用户原话：不要"指挥中心这么 der 的文字"，就叫 routing）。这一个键 `panel.title` 同时驱动三处：会话头部入口按钮、右栏 tab 标题、面板内标题。
+**命名**：面板名从「任务面板 / Tasks」改成 **Routing / 路由**（用户原话：不要"聊天对话这么 der 的文字"，就叫 routing）。这一个键 `panel.title` 同时驱动三处：会话头部入口按钮、右栏 tab 标题、面板内标题。
 
 **造型**：参照 Claude Duet 的任务栏（用户给的截图）——它的行极干净，只有图标 + 一行标题；分节头只有"名称 + 数字"；tab 是纯文字 + 一个填充的选中态。| 部位 | 改动 |
 |---|---|

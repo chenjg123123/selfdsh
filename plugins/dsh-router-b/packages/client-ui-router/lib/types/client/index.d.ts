@@ -8,6 +8,9 @@
  *      shortcut;
  *   3. its dictionaries.
  *
+ * It also hosts the board's extension tabs (`board-tabs.ts`): other plugins
+ * register a tab in a `globalThis` registry and the board draws it.
+ *
  * The panel draws its own left rail (projects + API-key status) inside the right
  * column: the app's left Sidebar has no free content seat for a third-party
  * plugin — `sidebar` is a single slot occupied by `dsh-client-ui-sidebar`, whose
@@ -34,6 +37,8 @@ export declare const TAB_KIND = "router-board";
  * Sidebar selects the panel whose key equals the row's `id`.
  */
 export declare const PANEL_ID = "router/routing";
+/** Main panel behind the 「新建对话」 Sidebar row. */
+export declare const NEW_CHAT_PANEL_ID = "router/new-chat";
 /**
  * Services this plugin cannot work without.
  *

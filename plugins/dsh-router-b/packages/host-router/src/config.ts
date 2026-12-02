@@ -181,7 +181,7 @@ export interface RouterConfig {
   /** Credential references whose presence the board reports. Default {@link DEFAULT_CREDENTIAL_REFS}. */
   readonly credentialRefs?: readonly CredentialRefConfig[]
   /**
-   * Post a short 【进度提醒】 into the 指挥中心 when a task is suspended or
+   * Post a short 【进度提醒】 into the 聊天对话 when a task is suspended or
    * continued, when a prerequisite fails, and when a held-back stage starts.
    * Default true.
    */
@@ -189,7 +189,7 @@ export interface RouterConfig {
   /** Notices arriving within this window are posted as one message. Default 3000 ms. */
   readonly progressNoticeDelayMs?: number
   /**
-   * Least time between two notices that each start a turn of the 指挥中心. A notice still
+   * Least time between two notices that each start a turn of the 聊天对话. A notice still
    * waiting in its queue is replaced instead (one queued notice at most). Default 60000 ms.
    */
   readonly progressNoticeMinGapMs?: number
@@ -197,18 +197,28 @@ export interface RouterConfig {
   readonly progressNoticeMaxLines?: number
   /**
    * A running worker whose log has been silent this many minutes gets one 【进度提醒】
-   * (「没有动静」), which the 指挥中心 puts to the human as a question. Default 20; 0 turns it off.
+   * (「没有动静」), which the 聊天对话 puts to the human as a question. Default 20; 0 turns it off.
    */
   readonly stallNoticeMinutes?: number
   /**
-   * Compact the 指挥中心 (the anchor session) once its context passes this many tokens:
+   * Compact the 聊天对话 (the anchor session) once its context passes this many tokens:
    * checked after each of its turns, while it is idle. DSH's own automatic compaction
    * belongs to the agent preset and starts much later on large-window models (about
-   * 550k on a 1M window); this keeps the 指挥中心 near the size the human chose. After any
-   * compaction the router re-posts the open tasks and questions (【指挥中心状态】).
+   * 550k on a 1M window); this keeps the 聊天对话 near the size the human chose. After any
+   * compaction the router re-posts the open tasks and questions (【未完成任务】).
    * Default 300000; 0 turns it off.
    */
   readonly anchorCompactTokens?: number
+  /**
+   * Give every top-level chat the user opens (DSH 「新会话」 included) the dispatcher
+   * role, not only the router's own 聊天对话: it answers questions and hands every
+   * piece of real work to a partition with `route_task` instead of doing it itself.
+   * The chat the user last dispatched from becomes the current one (the one
+   * 「打开聊天对话」 opens and progress notices go to). Workers and managers are
+   * subagents and are never affected. Default true; false limits the role to the
+   * router's own conversation.
+   */
+  readonly dispatchAllChats?: boolean
   /**
    * Headless screenshot command used by `browser_capture`:
    * `<command> <url> <out.png> [--full] [--wait ms]`. Default `/srv/workspace/bin/screenshot`.

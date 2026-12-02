@@ -1,8 +1,8 @@
-// 【指挥中心状态】: what is still open, re-posted after the 指挥中心's history is compacted.
+// 【未完成任务】: what is still open, re-posted after the 聊天对话's history is compacted.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { AnchorCompactor, ASK_TTL_MS, compactStateText, isStateMessage, OpenAsks, STATE_HEAD, STATE_MAX_LINES } from '../lib/compact-state.js'
+import { AnchorCompactor, ASK_TTL_MS, COMPACT_INTRO, compactStateText, isStateMessage, NEW_CHAT_INTRO, OpenAsks, STATE_HEAD, STATE_MAX_LINES } from '../lib/compact-state.js'
 import { closesSubject } from '../lib/notices.js'
 
 const row = (id, state, extra = {}) => ({
@@ -39,6 +39,15 @@ test('the state text lists unfinished board rows and open questions; nothing ope
   assert.equal(compactStateText([], ['「周报」（quick） 需要回答：用哪套模板？']).includes('本机看板'), false)
 })
 
+test('a new chat gets the same list under its own lead line, not the compaction one', () => {
+  const rows = [row('t3', 'running')]
+  assert.ok(compactStateText(rows, []).includes(COMPACT_INTRO))
+  const text = compactStateText(rows, [], NEW_CHAT_INTRO)
+  assert.ok(text.startsWith(`${STATE_HEAD}\n${NEW_CHAT_INTRO}`))
+  assert.doesNotMatch(text, /压缩/)
+  assert.match(text, /t3「任务t3」/)
+})
+
 test('long lists keep the newest rows and count the rest', () => {
   const rows = Array.from({ length: STATE_MAX_LINES + 3 }, (_, i) => row(`t${String(i + 1)}`, 'queued'))
   const text = compactStateText(rows, [])
@@ -51,8 +60,9 @@ test('isStateMessage recognises the router\'s own state message only', () => {
   const msg = text => ({ id: 'm', role: 'user', content: [{ type: 'text', text }] })
   assert.equal(isStateMessage(msg(`${STATE_HEAD}\nx`)), true)
   assert.equal(isStateMessage(msg('【进度提醒】\n- x')), false)
-  assert.equal(STATE_HEAD, '【指挥中心状态】')
+  assert.equal(STATE_HEAD, '【未完成任务】')
   assert.equal(isStateMessage(msg('【作战室状态】\nx')), true, 'one posted under the old name is still replaced')
+  assert.equal(isStateMessage(msg('【指挥中心状态】\nx')), true)
   assert.equal(isStateMessage({ role: 'assistant', content: [{ type: 'text', text: STATE_HEAD }] }), false)
 })
 
@@ -75,7 +85,7 @@ test('anchor compaction: past the threshold, waits for idle, then compacts once'
   compactor.sample(1200)
   compactor.turnEnded()
   await settle(20)
-  assert.equal(calls.length, 0, 'not while the 指挥中心 is working')
+  assert.equal(calls.length, 0, 'not while the 聊天对话 is working')
   agent.status = 'idle'
   await settle(20)
   assert.deepEqual(calls, [[agent, false]])

@@ -1,5 +1,5 @@
 /**
- * 【进度提醒】 messages for the 指挥中心, kept to one at a time.
+ * 【进度提醒】 messages for the 聊天对话, kept to one at a time.
  *
  * The router posts progress notices into the anchor Agent's inbox. While the
  * anchor is busy those messages wait in its queue, and every new notice used
@@ -42,7 +42,7 @@ export function noticeSubject(line: string): string {
 /**
  * Words that mark a line as waiting on the human (a question, a stop, no progress).
  * Such a line is never replaced by a later progress line about the same subject:
- * the 指挥中心 has to put it to the user, and a "进度" line arriving a minute later
+ * the 聊天对话 has to put it to the user, and a "进度" line arriving a minute later
  * used to wipe the question out before anyone read it.
  */
 const ASK_RE = /需要你决定|需要回答|卡住了|没法开始|没法继续|没有动静|需要你处理|等你决定/
@@ -90,7 +90,7 @@ export function mergeNoticeLines(older: readonly string[], newer: readonly strin
   return [`（另有 ${String(entries.length - kept.length)} 条较早的提醒已合并）`, ...kept]
 }
 
-/** Closing line of a notice that carries questions: what the 指挥中心 has to do with them. */
+/** Closing line of a notice that carries questions: what the 聊天对话 has to do with them. */
 export const ASK_FOOTER = '（带「需要你决定 / 需要回答 / 卡住了 / 没有动静」的条目在等用户：按规则 8 直接问用户。）'
 
 /** The text of one 【进度提醒】 message. */

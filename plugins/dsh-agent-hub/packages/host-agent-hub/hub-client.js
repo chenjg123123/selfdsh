@@ -661,7 +661,7 @@ export function createHubClient(options = {}) {
     acknowledge: async taskId => asObject(await ctlPost('ack', { task_id: taskId }), 'task'),
     /** Answer the question a worker put on a task this DSH published (it goes back to that worker). */
     answer: async ({ task_id, answer, profile }) => asObject(await ctlPost('answer', { task_id, answer, profile }), 'task'),
-    /** Note that these tasks' results / questions were put in front of the 指挥中心 (once per phase). */
+    /** Note that these tasks' results / questions were put in front of the 聊天对话 (once per phase). */
     delivered: async (taskIds, profile) => asObject(await ctlPost('delivered', { task_ids: taskIds, profile })),
     /** `GET /v1/ctl/timeline?task_id=` → `{ task, phase, events, durations, answers, archived, truncated }`. */
     timeline: async taskId => asObject(await ctlGet('timeline', { task_id: taskId })),

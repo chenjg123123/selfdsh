@@ -37,7 +37,7 @@ export const VERIFY_PATH = `${BRIDGE_BASE}/verify`;
 export const CONTROL_PATH = `${BRIDGE_BASE}/control`;
 /** `POST` → enable or disable one partition. */
 export const PARTITION_PATH = `${BRIDGE_BASE}/partition`;
-/** `GET` → the 指挥中心 anchor session id (created or resumed on demand). */
+/** `GET` → the 聊天对话 anchor session id (created or resumed on demand). */
 export const ANCHOR_PATH = `${BRIDGE_BASE}/anchor`;
 /** `GET` → server-sent change notifications. */
 export const EVENTS_PATH = `${BRIDGE_BASE}/events`;
@@ -475,10 +475,21 @@ async function publishRoute(req, res, deps) {
         throw new BridgeError(400, 'bad-request', 'demands holds no non-empty text');
     sendJson(res, 200, await deps.publish(texts));
 }
-/** `GET /api/router/anchor`: the 指挥中心 session id. */
+/** `GET /api/router/anchor`: the current chat's session id; `POST` starts a new chat. */
 async function anchorRoute(req, res, deps) {
+    if (req.method === 'POST') {
+        // `POST` → 「新建对话」: a fresh conversation becomes the current one.
+        if (deps.newAnchor === undefined)
+            throw new BridgeError(404, 'not-found', 'this router cannot start a new chat');
+        const body = objectOf(await readJsonBody(req), 'body');
+        if (body.sessionId !== undefined && (typeof body.sessionId !== 'string' || body.sessionId.trim() === '')) {
+            throw new BridgeError(400, 'bad-request', 'sessionId must be a non-empty string when present');
+        }
+        sendJson(res, 200, await deps.newAnchor(typeof body.sessionId === 'string' ? body.sessionId.trim() : undefined));
+        return;
+    }
     if (req.method !== 'GET') {
-        sendMethodNotAllowed(res, 'GET');
+        sendMethodNotAllowed(res, 'GET, POST');
         return;
     }
     if (deps.anchor === undefined)

@@ -19,7 +19,7 @@ dsh-router-b/
 │   └── install.mjs         一条命令装进任意 profile（幂等）
 ├── packages/
 │   ├── host-router/        宿主：分区、看板、派发、结算、HTTP 桥
-│   └── client-ui-router/   浏览器：右栏任务面板 + 指挥中心主面板 + 品牌
+│   └── client-ui-router/   浏览器：右栏任务面板 + 聊天对话主面板 + 品牌
 └── docs/
 ```
 
@@ -49,7 +49,7 @@ node scripts/install.mjs --profile ~/.dsh/profiles/web --disable-brand
 装完看三处：
 
 - `<DSH home>/router/seams.json` 里 `ok: true`；
-- 左栏出现 **War room**；
+- 左栏出现 **打开聊天对话** 和 **新建对话**；
 - 右栏面板显示真实分区（不是"示例数据"）。
 
 ---

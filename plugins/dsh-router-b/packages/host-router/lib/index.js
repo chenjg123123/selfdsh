@@ -34,7 +34,7 @@
  *
  * There is no human acceptance step: a worker or manager that ends normally is
  * recorded as `done` and its report flows back up the chain (worker -> manager ->
- * the 指挥中心 anchor conversation, which relays it to the user).
+ * the 聊天对话 anchor conversation, which relays it to the user).
  *
  * @module host-router
  */
@@ -57,7 +57,7 @@ import { DEFAULT_POLICY, OutletStore, classifyCommand, gitFacts, hostAllowed, pu
 import { createScmClient, defaultTokenEnv, envToken } from "./scm.js";
 import { liveSegments } from "./live.js";
 import { mergeNoticeLines, noticeLinesOf, noticeText, isAskLine } from "./notices.js";
-import { ANCHOR_COMPACT_TOKENS, AnchorCompactor, compactStateText, isStateMessage, OpenAsks } from "./compact-state.js";
+import { ANCHOR_COMPACT_TOKENS, AnchorCompactor, compactStateText, isStateMessage, NEW_CHAT_INTRO, OpenAsks } from "./compact-state.js";
 /** Stable plugin name. */
 export const name = 'host-router';
 /** The tool registry and the subagent seam are hard dependencies. */
@@ -167,16 +167,31 @@ function managerPrompt(input) {
 function workerPrompt(partition, taskId, body, autoVerify, hostScripts) {
     return `${partitionBrief(partition, { verify: autoVerify, taskId, ...hostScripts === undefined ? {} : { hostScripts } })}\n\n---\n\nTask ${taskId}:\n${body}`;
 }
-/** Title of the router's chat-facing anchor Session. */
-const ANCHOR_TITLE = '指挥中心';
+/** Title of the router's chat-facing anchor Session (a new one gets the time appended). */
+const ANCHOR_TITLE = '聊天对话';
+/** `MM-DD HH:mm` in local time, to tell one new conversation from the next in the Sidebar. */
+function stamp(date) {
+    const two = (value) => String(value).padStart(2, '0');
+    return `${two(date.getMonth() + 1)}-${two(date.getDate())} ${two(date.getHours())}:${two(date.getMinutes())}`;
+}
+/** Whether a Session is a top-level chat the user opened (not a worker, manager or other subagent). */
+function isRootChat(agent) {
+    const header = agent.session?.header;
+    return header !== undefined && header.origin !== 'subagent';
+}
 /**
- * Standing instructions of the anchor ("指挥中心") Session: a dispatcher that
+ * Standing instructions of the anchor ("聊天对话") Session: a dispatcher that
  * chats with the human, hands work to partitions, and relays the reports.
  */
 function anchorInstructions(partitions) {
+    // Every top-level chat gets these (see RouterConfig.dispatchAllChats), not only the router's own.
     return [
-        `# 你是「${ANCHOR_TITLE}」`,
-        '你是用户唯一的对话入口和调度员：能直接答的直接答，要动手的派给分区，做完用聊天口吻汇报。',
+        '# 你的角色：调度台（只派活，不干活）',
+        '你是用户的对话入口和调度台。你的工作只有三件事：直接回答不用动手的问题；把要动手的活派出去；把结果用聊天口吻汇报。',
+        '真正干活的是分区里的 worker 和 manager（以及云端 worker），不是你。哪怕活很小、你觉得自己两步就能做完，也要派出去：',
+        '你自己动手会占满这个对话的上下文、绕过任务板和验收，用户也看不到进度。',
+        '每次准备调用工具前先问自己：这是在「查进度 / 看产出」，还是在「干活」？干活就停下，改用 `route_task` 派出去。',
+        '拿不准派给哪个分区时，不要自己做，省略 `partition` 交给路由器判断，或者问用户一句。',
         '',
         '## 分区',
         ...partitions.filter(partition => partition.quick !== true).map(partition => `- ${partition.name}: ${partition.dir}`
@@ -198,8 +213,10 @@ function anchorInstructions(partitions) {
         '     只改代码，不跑测试、不执行命令、不碰 git；这些交给 role 为 worker 的（如本地 DSH worker）。既要改代码又要测试、',
         '     提交的，拆成两条：改代码派给 coder（`needs: ["code"]`），测试和 git 派给 worker（`needs: ["test","git"]`，',
         '     `depends_on` 改代码那条）。不要把整件事丢给一个 worker；被拒（`role-not-coding`）就按提示拆开重派。',
-        '3. 你自己不动手：不用 bash、pwsh、write、edit、apply_patch、web_fetch、browser 等。可以用 `task_board` /',
-        '   `task_progress` 查进度，用 `read` / `read_image` 看产出。',
+        '3. 你自己不动手：不用 bash、pwsh、terminal、write、edit、str_replace_editor、apply_patch、web_fetch、browser、',
+        '   office 等任何会改东西、跑命令或替 worker 收集材料的工具，也不自己开子智能体。可以用 `task_board` /',
+        '   `task_progress` 查进度，用 `read` / `read_image` 看 worker 交回来的产出。用户明确说「你自己做」也先提醒一句',
+        '   「这类活我会派给分区」，用户坚持再说。',
         '4. 派完用一两句话告诉用户交给了哪个分区、任务号，然后结束这一轮，不等待、不轮询。',
         '5. 收到子任务结束的通知，先用 `task_board`（带 task_id）看状态：还是 running / dispatched / queued 就最多说一句',
         '   「还在做」；真正结束才汇报，同一个任务不重复汇报。汇报写做了什么、怎么做的、关键结果；截图用',
@@ -617,7 +634,7 @@ export async function apply(ctx, config) {
      * the list with one root Agent per click.
      */
     /**
-     * The router's chat-facing anchor Session, titled "指挥中心".
+     * The router's chat-facing anchor Session, titled "聊天对话".
      *
      * It is an ordinary root Session the user can open in the Sidebar and talk
      * to; panel demands are posted into it as user messages, it dispatches with
@@ -634,17 +651,22 @@ export async function apply(ctx, config) {
         ? anchorSaved.sessionId
         : undefined;
     /** Whether the persisted anchor still carries an older title (e.g. 「作战室」) and needs renaming once. */
-    let anchorRetitle = anchorSessionId !== undefined && anchorSaved?.title !== ANCHOR_TITLE;
+    let anchorRetitle = anchorSessionId !== undefined
+        && !(typeof anchorSaved?.title === 'string' && anchorSaved.title.startsWith(ANCHOR_TITLE));
+    /** Title the current anchor was saved under (kept when it is re-persisted). */
+    let anchorTitle = typeof anchorSaved?.title === 'string' && !anchorRetitle ? anchorSaved.title : ANCHOR_TITLE;
     let anchorPending;
+    /** A chat 「新建对话」 named before it was live: it becomes the current chat once it starts. */
+    let pendingAdopt;
     /** Agents (by object) that already carry the dispatcher instructions. */
     const instructed = new WeakSet();
-    /** Give one anchor Agent its dispatcher instructions as a per-agent system section. */
+    /** Give one chat Agent its dispatcher instructions as a per-agent system section. */
     const instructAnchor = (agent) => {
         if (instructed.has(agent))
             return;
         const prompt = agent.ctx?.systemPrompt;
         if (prompt === undefined || typeof prompt.section !== 'function') {
-            ctx.logger.warn('router: anchor agent exposes no ctx.systemPrompt; dispatcher instructions not installed');
+            ctx.logger.warn(`router: agent ${agent.id} exposes no ctx.systemPrompt; dispatcher instructions not installed`);
             return;
         }
         try {
@@ -663,20 +685,32 @@ export async function apply(ctx, config) {
     // Whoever makes the anchor live — this plugin, or the session controller when
     // the user opens it from the Sidebar after a restart — it gets the same
     // instructions, so chatting there and posting from the panel behave alike.
+    // With `dispatchAllChats` (the default) every other top-level chat the user
+    // opens gets them too: a new conversation is a dispatcher from its first turn,
+    // not a general assistant that does the work itself. Workers and managers are
+    // subagents and never match.
+    const dispatchAllChats = config.dispatchAllChats !== false;
     ctx.on('agent/created', ((payload) => {
         const agent = payload?.agent;
-        if (agent !== undefined && anchorSessionId !== undefined && agent.id === anchorSessionId)
+        if (agent === undefined)
+            return;
+        if (pendingAdopt !== undefined && agent.id === pendingAdopt) {
+            switchAnchor(agent, true);
+            return;
+        }
+        if ((anchorSessionId !== undefined && agent.id === anchorSessionId) || (dispatchAllChats && isRootChat(agent)))
             instructAnchor(agent);
     }));
-    const persistAnchor = async (sessionId) => {
-        await writeFile(anchorFile, JSON.stringify({ sessionId, title: ANCHOR_TITLE, at: new Date().toISOString() }, undefined, 2), 'utf8')
+    const persistAnchor = async (sessionId, title = anchorTitle) => {
+        anchorTitle = title;
+        await writeFile(anchorFile, JSON.stringify({ sessionId, title, at: new Date().toISOString() }, undefined, 2), 'utf8')
             .catch((error) => { ctx.logger.warn(`router: could not persist ${anchorFile}: ${String(error)}`); });
     };
     /** Give the anchor Session its title (on creation, and once for one persisted under an older name). */
-    const titleAnchor = (agent) => {
+    const titleAnchor = (agent, title = anchorTitle) => {
         const titles = ctx.get('sessionTitle');
         try {
-            titles?.rename?.(agent.session, ANCHOR_TITLE);
+            titles?.rename?.(agent.session, title);
         }
         catch (error) {
             ctx.logger.warn(`router: could not title the anchor session: ${String(error)}`);
@@ -687,8 +721,108 @@ export async function apply(ctx, config) {
         if (!anchorRetitle || anchorSessionId === undefined)
             return;
         anchorRetitle = false;
-        titleAnchor(agent);
-        void persistAnchor(anchorSessionId);
+        titleAnchor(agent, ANCHOR_TITLE);
+        void persistAnchor(anchorSessionId, ANCHOR_TITLE);
+    };
+    /** Model, preset and setup a new or resumed anchor starts with (the user's current default). */
+    const anchorStartOptions = async () => {
+        const selection = ctx.get('agentDefaultModel')?.currentSelection();
+        const presets = ctx.get('agentPresets');
+        let presetId;
+        if (presets !== undefined && defaultPreset !== undefined) {
+            try {
+                presetId = (await presets.resolve(defaultPreset)).id;
+            }
+            catch (error) {
+                ctx.logger.warn(`router: anchor preset "${defaultPreset}" unavailable, creating without one: ${String(error)}`);
+            }
+        }
+        return {
+            ...selection === undefined ? {} : {
+                agentOptions: {
+                    provider: selection.provider,
+                    model: selection.model,
+                    ...(selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort }),
+                },
+            },
+            ...presetId === undefined ? {} : { presetId },
+            ...presets === undefined || presetId === undefined ? {} : { setup: async (agentCtx) => { await presets.mount(agentCtx, presetId); } },
+        };
+    };
+    /** Start a brand-new anchor conversation titled `title`, make it current and persist it. */
+    const createAnchor = async (title) => {
+        const agents = ctx.get('agents');
+        const create = agents?.create;
+        if (agents === undefined || create === undefined)
+            throw new Error('no agent registry');
+        const { agentOptions, presetId, setup } = await anchorStartOptions();
+        const sessionId = `session-${randomUUID()}`;
+        anchorSessionId = sessionId;
+        anchorRetitle = false;
+        const handle = await create.call(agents, {
+            sessionId,
+            meta: { cwd: anchorDirOf(partitions), ...(presetId === undefined ? {} : { agentPreset: presetId }) },
+            ...(setup === undefined ? {} : { setup }),
+            ...(agentOptions === undefined ? {} : { agentOptions }),
+        });
+        ctx.effect(() => () => { void handle.dispose(); }, 'router: anchor agent');
+        instructAnchor(handle.agent);
+        await persistAnchor(sessionId, title);
+        titleAnchor(handle.agent, title);
+        ctx.logger.info(`router: created anchor session ${sessionId} (${title})`);
+        return handle.agent;
+    };
+    /**
+     * Make a top-level chat the current conversation: the one 「打开聊天对话」 opens,
+     * the panel posts into and progress notices go to. Called when the user
+     * dispatches from a chat other than the current one, so the newest conversation
+     * they work in wins over an old, overgrown one.
+     */
+    const adoptAnchor = (agent) => {
+        if (!dispatchAllChats || agent.id === anchorSessionId || !isRootChat(agent))
+            return;
+        switchAnchor(agent, false);
+    };
+    /**
+     * Make `agent` the current chat. For a chat opened by 「新建对话」 (`fresh`), also move
+     * the unfinished work of the previous one to it (their results, questions and
+     * progress notices now arrive here) and post one 【未完成任务】 message listing it.
+     * A chat that merely dispatched becomes current but takes nothing over.
+     * @param agent - the new current chat (a top-level conversation).
+     * @param fresh - true for a chat just opened by 「新建对话」 (not mid-turn).
+     * @param title - title to remember for it (default: its own title, else 聊天对话).
+     * @returns how many tasks moved over.
+     */
+    const switchAnchor = (agent, fresh, title) => {
+        const previous = anchorSessionId;
+        anchorSessionId = agent.id;
+        anchorRetitle = false;
+        pendingAdopt = undefined;
+        const header = agent.session?.header?.title;
+        void persistAnchor(agent.id, title ?? (typeof header === 'string' && header.trim() !== '' ? header : ANCHOR_TITLE));
+        instructAnchor(agent);
+        let carried = 0;
+        if (fresh && previous !== undefined && previous !== agent.id) {
+            for (const task of board.list()) {
+                if (task.dispatchFrom !== previous || SETTLED.has(task.state))
+                    continue;
+                carried++;
+                void board.patch(task.id, { dispatchFrom: agent.id }).catch(() => undefined);
+            }
+        }
+        if (fresh) {
+            const text = compactStateText(board.list(), openAsks.list(), NEW_CHAT_INTRO);
+            if (text !== undefined && typeof agent.inject === 'function') {
+                try {
+                    agent.inject(userMessage(text));
+                }
+                catch (error) {
+                    ctx.logger.warn(`router: could not post open tasks into the new chat: ${String(error)}`);
+                }
+            }
+        }
+        ctx.logger.info(`router: conversation ${agent.id} is now the current chat (${carried} open task(s) moved over)`);
+        return carried;
     };
     const ensureAnchor = async (_cwd) => {
         const agents = ctx.get('agents');
@@ -707,27 +841,7 @@ export async function apply(ctx, config) {
             return await anchorPending;
         anchorPending = (async () => {
             try {
-                const selection = ctx.get('agentDefaultModel')?.currentSelection();
-                const agentOptions = selection === undefined
-                    ? undefined
-                    : {
-                        provider: selection.provider,
-                        model: selection.model,
-                        ...(selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort }),
-                    };
-                const presets = ctx.get('agentPresets');
-                let presetId;
-                if (presets !== undefined && defaultPreset !== undefined) {
-                    try {
-                        presetId = (await presets.resolve(defaultPreset)).id;
-                    }
-                    catch (error) {
-                        ctx.logger.warn(`router: anchor preset "${defaultPreset}" unavailable, creating without one: ${String(error)}`);
-                    }
-                }
-                const setup = presets === undefined || presetId === undefined
-                    ? undefined
-                    : async (agentCtx) => { await presets.mount(agentCtx, presetId); };
+                const { agentOptions, setup } = await anchorStartOptions();
                 // 1. Resume the persisted conversation.
                 if (anchorSessionId !== undefined && typeof agents.resume === 'function') {
                     try {
@@ -753,20 +867,7 @@ export async function apply(ctx, config) {
                     }
                 }
                 // 2. Create a new one.
-                const sessionId = `session-${randomUUID()}`;
-                anchorSessionId = sessionId;
-                const handle = await create.call(agents, {
-                    sessionId,
-                    meta: { cwd: anchorDirOf(partitions), ...(presetId === undefined ? {} : { agentPreset: presetId }) },
-                    ...(setup === undefined ? {} : { setup }),
-                    ...(agentOptions === undefined ? {} : { agentOptions }),
-                });
-                ctx.effect(() => () => { void handle.dispose(); }, 'router: anchor agent');
-                instructAnchor(handle.agent);
-                await persistAnchor(sessionId);
-                titleAnchor(handle.agent);
-                ctx.logger.info(`router: created anchor session ${sessionId}`);
-                return handle.agent;
+                return await createAnchor(ANCHOR_TITLE);
             }
             catch (error) {
                 ctx.logger.warn(`router: cannot create an anchor agent: ${String(error)}`);
@@ -893,7 +994,7 @@ export async function apply(ctx, config) {
     };
     // A worker that stopped moving (a hung command, a loop it cannot leave) used to
     // stay "running" in silence. Its log tells: no event for STALL_MS means one
-    // notice, which the 指挥中心 asks the human about. One per silence: the row has to
+    // notice, which the 聊天对话 asks the human about. One per silence: the row has to
     // move again before it can be reported a second time.
     const STALL_MS = Math.max(0, config.stallNoticeMinutes ?? 20) * 60_000;
     const stallSaid = new Map();
@@ -1301,7 +1402,7 @@ export async function apply(ctx, config) {
     // The pump starts a queued row only when its order allows (order.ts). Anything
     // that can unblock a row — a worker settling, a log fold that closed a resumed
     // row, a human retry — ends in `afterChange`, which re-drives every partition,
-    // wakes suspended rows whose prerequisites finished, and tells the 指挥中心 how
+    // wakes suspended rows whose prerequisites finished, and tells the 聊天对话 how
     // the request is doing.
     const READY = { kind: 'ready' };
     /** Whether one queued row may start now. A human `resume` sets `ignoreOrder`. */
@@ -1353,7 +1454,7 @@ export async function apply(ctx, config) {
             return;
         const agent = liveAgent(anchorSessionId) ?? await ensureAnchor().catch(() => undefined);
         if (agent === undefined || typeof agent.followup !== 'function') {
-            // No 指挥中心 right now: progress can go, but a question waits for the next try.
+            // No 聊天对话 right now: progress can go, but a question waits for the next try.
             const asks = pendingNotices.filter(isAskLine);
             pendingNotices.length = 0;
             if (asks.length > 0) {
@@ -1392,7 +1493,7 @@ export async function apply(ctx, config) {
         }
     };
     /**
-     * Queue one line for the 指挥中心 and the panel's notice list.
+     * Queue one line for the 聊天对话 and the panel's notice list.
      * @param text - one sentence for a person.
      * @param about - the row it is about; its request's progress is appended.
      */
@@ -1409,14 +1510,14 @@ export async function apply(ctx, config) {
     ctx.effect(() => () => { if (noticeTimer !== undefined)
         clearTimeout(noticeTimer); }, 'host-router: notice timer');
     /**
-     * After the 指挥中心's history is compacted (automatically past the threshold, or by
+     * After the 聊天对话's history is compacted (automatically past the threshold, or by
      * `/compact`), put what is still open back in front of it: the board's unfinished rows
      * and the questions still waiting on the human ({@link compactStateText}). The message is
      * injected for the next step without waking the loop, so it costs no extra turn; a state
      * message still waiting from an earlier compaction is replaced, not added to.
      */
     /**
-     * The 指挥中心's own size limit ({@link AnchorCompactor}): DSH compacts automatically only
+     * The 聊天对话's own size limit ({@link AnchorCompactor}): DSH compacts automatically only
      * near the model's window (the setting lives in the agent preset, out of a profile's
      * reach in web mode), so the router compacts the anchor at `anchorCompactTokens`.
      */
@@ -1444,7 +1545,7 @@ export async function apply(ctx, config) {
         },
         log: ctx.logger,
     });
-    ctx.effect(() => () => compactor.dispose(), 'host-router: 指挥中心 compaction');
+    ctx.effect(() => () => compactor.dispose(), 'host-router: 聊天对话 compaction');
     ctx.on('session/event', ((session, event) => {
         if (anchorSessionId === undefined || session?.id !== anchorSessionId || event === undefined)
             return;
@@ -1481,10 +1582,10 @@ export async function apply(ctx, config) {
                     agent.inject(message);
                 else
                     agent.followup?.(message);
-                ctx.logger.info('host-router: 指挥中心 compacted; open tasks and questions re-posted');
+                ctx.logger.info('host-router: 聊天对话 compacted; open tasks and questions re-posted');
             }
             catch (error) {
-                ctx.logger.warn(`host-router: could not re-post the 指挥中心 state after compaction: ${String(error)}`);
+                ctx.logger.warn(`host-router: could not re-post the 聊天对话 state after compaction: ${String(error)}`);
             }
         });
     }));
@@ -1731,7 +1832,7 @@ export async function apply(ctx, config) {
     // with a caller that has no agent behind it: a browser. Where a tool call may
     // assume a live agent, these must not.
     /**
-     * Post demand texts from the panel into the anchor ("指挥中心") conversation.
+     * Post demand texts from the panel into the anchor ("聊天对话") conversation.
      *
      * The panel no longer routes or enqueues anything itself: each text becomes
      * one user message in the anchor Session, exactly as if the user had typed it
@@ -1745,7 +1846,7 @@ export async function apply(ctx, config) {
             return { accepted: 0, routed: [] };
         const agent = await ensureAnchor();
         if (agent === undefined || typeof agent.followup !== 'function') {
-            throw new BridgeError(503, 'unavailable', 'the 指挥中心 anchor session could not be started');
+            throw new BridgeError(503, 'unavailable', 'the 聊天对话 anchor session could not be started');
         }
         const text = lines.join('\n');
         agent.followup(userMessage(text));
@@ -1759,8 +1860,42 @@ export async function apply(ctx, config) {
     const anchorSession = async () => {
         const agent = await ensureAnchor();
         if (agent === undefined)
-            throw new BridgeError(503, 'unavailable', 'the 指挥中心 anchor session could not be started');
-        return { sessionId: agent.id, title: ANCHOR_TITLE };
+            throw new BridgeError(503, 'unavailable', 'the 聊天对话 anchor session could not be started');
+        return { sessionId: agent.id, title: anchorTitle, cwd: anchorDirOf(partitions) };
+    };
+    /**
+     * 「新建对话」: make a fresh conversation the current one.
+     *
+     * A long-lived conversation keeps growing (and with it every model call and
+     * every resume), so the user can leave it behind in one click. The old one stays
+     * in the Sidebar untouched. Unfinished tasks move with the user: their results,
+     * questions and progress notices are sent to the new conversation, which opens
+     * with one 【未完成任务】 message listing them.
+     *
+     * The page normally opens the new chat itself, as an ordinary blank conversation
+     * of the workspace (exactly what DSH's own 「新会话」 does, so no workspace has to be
+     * picked), and names it here as `sessionId`. Without one, the Host starts the chat.
+     * @param sessionId - the blank chat the page opened, when it opened one.
+     */
+    const newAnchorSession = async (sessionId) => {
+        const cwd = anchorDirOf(partitions);
+        if (sessionId !== undefined) {
+            const live = ctx.get('agents')?.get(sessionId);
+            if (live !== undefined) {
+                const carried = switchAnchor(live, true);
+                return { sessionId, title: anchorTitle, carried, cwd };
+            }
+            // Not started yet: it becomes the current chat the moment it does.
+            pendingAdopt = sessionId;
+            return { sessionId, title: anchorTitle, carried: 0, cwd };
+        }
+        const previous = anchorSessionId;
+        const title = `${ANCHOR_TITLE} ${stamp(new Date())}`;
+        const agent = await createAnchor(title)
+            .catch((error) => { throw new BridgeError(503, 'unavailable', `could not start a new chat: ${String(error)}`); });
+        anchorSessionId = previous;
+        const carried = switchAnchor(agent, true, title);
+        return { sessionId: agent.id, title: anchorTitle, carried, cwd };
     };
     /**
      * Record a human verification decision on a reported task.
@@ -1805,7 +1940,7 @@ export async function apply(ctx, config) {
     /**
      * Run one `task_control` action from the router panel. The request has no
      * calling agent, so `resume` delivers through the row's dispatcher, the last
-     * caller, or the 指挥中心 anchor, in that order (the boot-resume path uses the anchor too).
+     * caller, or the 聊天对话 anchor, in that order (the boot-resume path uses the anchor too).
      */
     const controlFromPanel = async (taskId, action, value, extra = {}) => {
         if (!PANEL_ACTIONS.has(action)) {
@@ -1834,7 +1969,7 @@ export async function apply(ctx, config) {
         if (action === 'resume') {
             agent = liveAgent(task.dispatchFrom) ?? lastCaller ?? await ensureAnchor().catch(() => undefined);
             if (agent === undefined) {
-                throw new BridgeError(503, 'unavailable', `no live agent can deliver the resume of ${task.id} (dispatcher ${task.dispatchFrom ?? '-'} is gone and no 指挥中心 anchor is available)`);
+                throw new BridgeError(503, 'unavailable', `no live agent can deliver the resume of ${task.id} (dispatcher ${task.dispatchFrom ?? '-'} is gone and no 聊天对话 anchor is available)`);
             }
         }
         const out = await taskControl({ task_id: task.id, action, ...value === undefined ? {} : { value }, by: 'human' }, { ...agent === undefined ? {} : { agent }, signal: AbortSignal.timeout(60_000) });
@@ -1982,8 +2117,12 @@ export async function apply(ctx, config) {
         isConcurrencySafe: () => true,
         async execute(raw, exec) {
             const args = raw;
-            if (exec.agent !== undefined)
+            if (exec.agent !== undefined) {
                 lastCaller = exec.agent;
+                // A manager's own sub-dispatch (parent_task) never changes the user's current chat.
+                if (args.parent_task === undefined)
+                    adoptAnchor(exec.agent);
+            }
             if (typeof args.text !== 'string' || args.text.trim() === '') {
                 throw new Error('route_task requires non-empty text');
             }
@@ -2398,7 +2537,7 @@ export async function apply(ctx, config) {
                 if (wasInFlight)
                     await pump(partition.name, exec.agent ?? lastCaller).catch(() => { });
                 // A manager or worker that stops for a decision only reaches the human
-                // through the 指挥中心: say so there, or the question sits unseen on the board.
+                // through the 聊天对话: say so there, or the question sits unseen on the board.
                 if (args.by !== 'human')
                     notice(`任务 ${updated.id}（${updated.subject}）需要你决定：${(updated.resumeNote ?? '').slice(0, 300) || '（没写原因）'}。已暂停，回答后用 task_control resume 把决定带回去。`, updated);
                 return {
@@ -3399,7 +3538,7 @@ export async function apply(ctx, config) {
         snapshot: (_request) => publishSnapshot(),
         task: async (taskId) => (await publishSnapshot()).tasks.find(task => task.id === taskId),
         snapshotPath,
-        /** One line for the 指挥中心 (coalesced into 【进度提醒】) and the panel's notice list: e.g. cloud task news from dsh-agent-hub. */
+        /** One line for the 聊天对话 (coalesced into 【进度提醒】) and the panel's notice list: e.g. cloud task news from dsh-agent-hub. */
         notice: (text) => {
             if (typeof text === 'string' && text.trim() !== '')
                 notice(text.trim().slice(0, 500));
@@ -3519,6 +3658,7 @@ export async function apply(ctx, config) {
         snapshot: () => publishSnapshot(),
         publish: publishDemands,
         anchor: anchorSession,
+        newAnchor: newAnchorSession,
         verify: decideFromPanel,
         control: controlFromPanel,
         setPartitionState,

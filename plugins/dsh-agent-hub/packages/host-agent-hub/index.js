@@ -18,7 +18,7 @@
  *   - registers the DSH-only control tools (tools.js -> /v1/ctl/*),
  *   - keeps this DSH on the cloud channel (sync.js): local router tasks are
  *     registered on the hub and kept up to date (stage, session, result), and
- *     hub events become 【进度提醒】 lines in the 指挥中心,
+ *     hub events become 【进度提醒】 lines in the 聊天对话,
  *   - mounts the login-guarded read-only panel routes /api/agent-hub/admin/*
  *     (bridge.js), which forward to the hub.
  *
@@ -81,7 +81,7 @@ function startSync(ctx, config, client, env) {
     stateFile: join(dshHomeDir(env), 'agent-hub', `sync-${profile}.json`),
   })
   ctx.effect(() => sync.start(), 'agent-hub: cloud sync')
-  ctx.logger.info(`agent-hub: cloud sync on for profile ${profile} (local router tasks -> hub${options.notices === false ? '' : '; hub events -> 指挥中心'})`)
+  ctx.logger.info(`agent-hub: cloud sync on for profile ${profile} (local router tasks -> hub${options.notices === false ? '' : '; hub events -> 聊天对话'})`)
 }
 
 export function apply(ctx, config = {}) {

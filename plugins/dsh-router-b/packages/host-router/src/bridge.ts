@@ -46,7 +46,7 @@ export const VERIFY_PATH = `${BRIDGE_BASE}/verify`
 export const CONTROL_PATH = `${BRIDGE_BASE}/control`
 /** `POST` → enable or disable one partition. */
 export const PARTITION_PATH = `${BRIDGE_BASE}/partition`
-/** `GET` → the 指挥中心 anchor session id (created or resumed on demand). */
+/** `GET` → the 聊天对话 anchor session id (created or resumed on demand). */
 export const ANCHOR_PATH = `${BRIDGE_BASE}/anchor`
 /** `GET` → server-sent change notifications. */
 export const EVENTS_PATH = `${BRIDGE_BASE}/events`
@@ -297,7 +297,7 @@ export interface PublishRouted {
 export interface PublishResult {
   readonly accepted: number
   readonly routed: readonly PublishRouted[]
-  /** The 指挥中心 session the demands were posted into. */
+  /** The 聊天对话 session the demands were posted into. */
   readonly anchorSessionId?: string
 }
 
@@ -399,10 +399,15 @@ export interface BridgeDeps {
   readonly isEnabled: (name: string) => boolean
   /** Build (and persist) the host snapshot. */
   readonly snapshot: () => Promise<RouterSnapshot>
-  /** Post demand texts into the 指挥中心 anchor conversation. */
+  /** Post demand texts into the 聊天对话 anchor conversation. */
   readonly publish: (texts: readonly string[]) => Promise<PublishResult>
-  /** Create or resume the anchor and return its session id. */
-  readonly anchor?: () => Promise<{ sessionId: string; title: string }>
+  /** Create or resume the anchor and return its session id (and the folder new chats start in). */
+  readonly anchor?: () => Promise<{ sessionId: string; title: string; cwd?: string }>
+  /**
+   * 「新建对话」: make a fresh conversation current and carry unfinished tasks over.
+   * `sessionId` names the blank chat the page already opened; without it the Host starts one.
+   */
+  readonly newAnchor?: (sessionId?: string) => Promise<{ sessionId: string; title: string; carried: number; cwd?: string }>
   /** Record a human verification decision. */
   readonly verify: (
     taskId: string,
@@ -810,10 +815,20 @@ async function publishRoute(req: IncomingMessage, res: ServerResponse, deps: Bri
   sendJson(res, 200, await deps.publish(texts))
 }
 
-/** `GET /api/router/anchor`: the 指挥中心 session id. */
+/** `GET /api/router/anchor`: the current chat's session id; `POST` starts a new chat. */
 async function anchorRoute(req: IncomingMessage, res: ServerResponse, deps: BridgeDeps): Promise<void> {
+  if (req.method === 'POST') {
+    // `POST` → 「新建对话」: a fresh conversation becomes the current one.
+    if (deps.newAnchor === undefined) throw new BridgeError(404, 'not-found', 'this router cannot start a new chat')
+    const body = objectOf(await readJsonBody(req), 'body')
+    if (body.sessionId !== undefined && (typeof body.sessionId !== 'string' || body.sessionId.trim() === '')) {
+      throw new BridgeError(400, 'bad-request', 'sessionId must be a non-empty string when present')
+    }
+    sendJson(res, 200, await deps.newAnchor(typeof body.sessionId === 'string' ? body.sessionId.trim() : undefined))
+    return
+  }
   if (req.method !== 'GET') {
-    sendMethodNotAllowed(res, 'GET')
+    sendMethodNotAllowed(res, 'GET, POST')
     return
   }
   if (deps.anchor === undefined) throw new BridgeError(404, 'not-found', 'this router has no anchor session')
