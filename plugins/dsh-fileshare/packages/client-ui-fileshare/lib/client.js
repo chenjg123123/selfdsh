@@ -175,12 +175,44 @@ function createUpload(input) {
 function revoke(id) {
   return call("revoke", { id });
 }
+function uploadFile(link, file, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", `${link.path}${encodeURIComponent(file.name)}`);
+    xhr.upload.onprogress = (event) => {
+      onProgress(event.loaded);
+    };
+    xhr.onerror = () => reject(new SourceError("network error"));
+    xhr.onload = () => {
+      let body;
+      try {
+        body = JSON.parse(xhr.responseText);
+      } catch {
+        body = void 0;
+      }
+      if (xhr.status >= 200 && xhr.status < 300 && body?.ok === true) resolve({ name: body.name ?? file.name, size: body.size ?? file.size });
+      else reject(new SourceError(body?.error ?? `HTTP ${xhr.status}`, xhr.status));
+    };
+    xhr.send(file);
+  });
+}
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 // src/client/FilesharePage.tsx
 var import_jsx_runtime3 = require("react/jsx-runtime");
 var DOWNLOAD_TTLS = [15, 60, 1440, 10080];
 var UPLOAD_TTLS = [30, 120, 1440];
 var UPLOAD_SIZES = [100, 512, 2048];
+var LIMITS = [0, 1, 5];
+var MIB = 1024 * 1024;
+var SOON_MS = 10 * 60 * 1e3;
 function formatBytes(bytes) {
   if (bytes < 1024) return `${bytes} B`;
   const units = ["KB", "MB", "GB", "TB"];
@@ -195,6 +227,34 @@ function formatBytes(bytes) {
 function formatTime(iso) {
   const date = new Date(iso);
   return date.toLocaleString(void 0, { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+function formatLeft(iso, t) {
+  const ms = Date.parse(iso) - Date.now();
+  if (!(ms > 6e4)) return t("left.now");
+  const minutes = Math.ceil(ms / 6e4);
+  if (minutes < 60) return t("left.min", { n: minutes });
+  const hours = Math.round(minutes / 60);
+  if (hours < 48) return t("left.hour", { n: hours });
+  return t("left.day", { n: Math.round(hours / 24) });
+}
+function isSoon(iso) {
+  return Date.parse(iso) - Date.now() < SOON_MS;
+}
+var knownRoots = [];
+function describeError(error, t) {
+  const message = error instanceof Error ? error.message : String(error);
+  const status = error instanceof SourceError ? error.status : void 0;
+  if (status === 401) return t("err.login");
+  if (/outside every allowed/.test(message)) return t("err.outside", { roots: knownRoots.length > 0 ? knownRoots.join("\u3001") : "\u2014" });
+  if (/file not found|directory not found|no existing parent/.test(message)) return t("err.notFound");
+  if (/deny pattern/.test(message)) return t("err.deny");
+  if (/too many active links/.test(message)) return t("err.tooMany");
+  if (/larger than 3\.9 GB|more than \d+ files/.test(message)) return t("err.tooBig");
+  if (/path is empty|dir is empty/.test(message)) return t("err.empty");
+  if (/relative (path|dir)/.test(message)) return t("err.relative");
+  if (status === void 0 && /network error|failed to fetch|networkerror|load failed/i.test(message)) return t("err.network");
+  if (status === 413) return t("err.capacity", { message });
+  return t("error.action", { message });
 }
 function kindLook(kind, t) {
   switch (kind) {
@@ -218,7 +278,8 @@ function fullUrl(created) {
 function CopyButton({ text, t, label }) {
   const [done, setDone] = (0, import_react.useState)(false);
   const copy = () => {
-    void navigator.clipboard?.writeText(text).then(() => {
+    void copyText(text).then((ok) => {
+      if (!ok) return;
       setDone(true);
       window.setTimeout(() => setDone(false), 1600);
     });
@@ -228,23 +289,132 @@ function CopyButton({ text, t, label }) {
     done ? t("created.copied") : label ?? t("created.copy")
   ] });
 }
-function CreatedBox({ created, t, onPlay }) {
+function Chips({ label, value, options, onChange }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsf-field", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsf-label", children: label }),
+    /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "dsf-chips", role: "radiogroup", "aria-label": label, children: options.map((option) => /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(
+      "button",
+      {
+        type: "button",
+        role: "radio",
+        "aria-checked": option.value === value,
+        className: "dsf-chip",
+        "data-on": option.value === value ? "true" : "false",
+        onClick: () => onChange(option.value),
+        children: option.label
+      },
+      option.value
+    )) })
+  ] });
+}
+function CreatedBox({ created, copied, t, onPlay }) {
   const text = fullUrl(created);
   const filePath = created.filePath;
   const playable = created.kind === "download" && created.dir !== true && filePath !== void 0 && isVideoName(created.name) && onPlay !== void 0;
   return /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsf-created", role: "status", children: [
     /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("span", { className: "dsf-created-title", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(Glyph, { name: "link", size: 16 }),
-      created.url === null ? t("created.pathOnly") : t("created.title")
+      /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(Glyph, { name: copied === true ? "check" : "link", size: 16 }),
+      created.url === null ? t("created.pathOnly") : copied === true ? t("created.autoCopied") : t("created.title")
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsf-created-url", children: [
       /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsf-mono", children: text }),
       /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(CopyButton, { text, t }),
-      playable ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("button", { type: "button", className: "dsf-btn dsf-btn-sm", "data-primary": "true", onClick: () => onPlay(filePath, created.name), children: t("preview.show") }) : null,
-      created.url !== null && created.kind === "upload" ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("a", { className: "dsf-btn dsf-btn-sm", href: created.url, target: "_blank", rel: "noreferrer noopener", children: t("created.open") }) : null
+      playable ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("button", { type: "button", className: "dsf-btn dsf-btn-sm", "data-tinted": "true", onClick: () => onPlay(filePath, created.name), children: t("preview.show") }) : null,
+      created.url !== null && created.kind === "upload" ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("a", { className: "dsf-btn dsf-btn-sm", "data-tinted": "true", href: created.url, target: "_blank", rel: "noreferrer noopener", children: t("created.open") }) : null
     ] }),
+    copied === false && created.url !== null ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsf-created-note", children: t("created.copyFailed") }) : null,
     created.dir === true ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsf-created-note", children: t("created.folder", { count: created.fileCount ?? 0 }) }) : null,
-    /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsf-created-note", children: t("created.once") })
+    /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("span", { className: "dsf-created-note", children: [
+      formatLeft(created.expiresAt, t),
+      "\u3002",
+      t("created.once")
+    ] })
+  ] });
+}
+function QuickShareButton({ state, t, onShare, label }) {
+  const copied = state?.shared?.copied === true;
+  return /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("button", { type: "button", className: "dsf-btn dsf-btn-sm", "data-primary": copied ? "false" : "true", "data-done": copied ? "true" : "false", disabled: state?.busy === true, onClick: onShare, children: [
+    copied ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(Glyph, { name: "check", size: 14 }) : /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(Glyph, { name: "link", size: 14 }),
+    state?.busy === true ? t("row.sharing") : copied ? t("row.shared") : label ?? t("row.share")
+  ] });
+}
+function QuickShareResult({ state, t }) {
+  if (state?.error !== void 0) return /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "dsf-row-extra", children: /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsf-error dsf-error-sm", children: state.error }) });
+  if (state?.shared === void 0) return null;
+  const text = fullUrl(state.shared.created);
+  return /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsf-row-extra dsf-row-link", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsf-mono", children: text }),
+    /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(CopyButton, { text, t }),
+    /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsf-hint", children: formatLeft(state.shared.created.expiresAt, t) })
+  ] });
+}
+function DropZone({ t, state, onFiles, onReset }) {
+  const [over, setOver] = (0, import_react.useState)(false);
+  const input = (0, import_react.useRef)(null);
+  const busy = state?.phase === "uploading";
+  const take = (list) => {
+    const files = list === null ? [] : Array.from(list);
+    if (files.length > 0 && !busy) onFiles(files);
+  };
+  const onDrop = (event) => {
+    event.preventDefault();
+    setOver(false);
+    take(event.dataTransfer.files);
+  };
+  const done = state?.items.filter((item) => item.saved !== void 0).length ?? 0;
+  return /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsf-drop-wrap", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)(
+      "div",
+      {
+        className: "dsf-drop",
+        "data-over": over ? "true" : "false",
+        "data-busy": busy ? "true" : "false",
+        role: "button",
+        tabIndex: 0,
+        "aria-label": t("drop.title"),
+        onClick: () => {
+          if (!busy) input.current?.click();
+        },
+        onKeyDown: (event) => {
+          if ((event.key === "Enter" || event.key === " ") && !busy) {
+            event.preventDefault();
+            input.current?.click();
+          }
+        },
+        onDragOver: (event) => {
+          event.preventDefault();
+          if (!busy) setOver(true);
+        },
+        onDragLeave: () => setOver(false),
+        onDrop,
+        children: [
+          /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(GlyphTile, { name: "upload", tone: "green" }),
+          /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsf-drop-text", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsf-drop-title", children: over ? t("drop.active") : busy ? t("drop.uploading", { done, total: state?.items.length ?? 0 }) : t("drop.title") }),
+            /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsf-hint", children: t("drop.hint") })
+          ] }),
+          /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("input", { ref: input, type: "file", multiple: true, hidden: true, onChange: (event) => {
+            take(event.target.files);
+            event.target.value = "";
+          } })
+        ]
+      }
+    ),
+    state !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsf-drop-list", role: "status", children: [
+      state.error !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "dsf-error dsf-error-sm", children: state.error }) : null,
+      state.items.map((item) => /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsf-drop-item", "data-state": item.error !== void 0 ? "error" : item.saved !== void 0 ? "done" : "sending", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsf-drop-name", children: item.saved ?? item.name }),
+        /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsf-drop-size", children: item.error ?? formatBytes(item.size) }),
+        /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsf-progress", "aria-hidden": "true", children: /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { style: { width: `${item.size === 0 ? item.saved !== void 0 ? 100 : 0 : Math.min(100, Math.round(item.sent / item.size * 100))}%` } }) })
+      ] }, item.name)),
+      state.phase === "done" && state.dir !== void 0 && done > 0 ? /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsf-drop-done", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("span", { children: [
+          /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(Glyph, { name: "check", size: 14 }),
+          t("drop.done", { count: done, dir: state.dir })
+        ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("button", { type: "button", className: "dsf-btn dsf-btn-sm", onClick: onReset, children: t("drop.again") })
+      ] }) : null
+    ] }) : null
   ] });
 }
 function PreviewMedia({ item, t }) {
@@ -343,8 +513,8 @@ function PreviewPane({ item, t, onClose, onShare }) {
     const wanted = item.path;
     setShared({ path: wanted, busy: true });
     onShare(wanted).then(
-      (created) => setShared((previous) => previous?.path === wanted ? { path: wanted, created, busy: false } : previous),
-      (error) => setShared((previous) => previous?.path === wanted ? { path: wanted, error: t("error.action", { message: error instanceof Error ? error.message : String(error) }), busy: false } : previous)
+      (result) => setShared((previous) => previous?.path === wanted ? { path: wanted, shared: result, busy: false } : previous),
+      (error) => setShared((previous) => previous?.path === wanted ? { path: wanted, error: describeError(error, t), busy: false } : previous)
     );
   };
   const current = shared !== void 0 && item !== void 0 && shared.path === item.path ? shared : void 0;
@@ -370,13 +540,13 @@ function PreviewPane({ item, t, onClose, onShare }) {
         ] })
       ] }),
       current?.error !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "dsf-error", children: current.error }) : null,
-      current?.created !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(CreatedBox, { created: current.created, t }) : null,
+      current?.shared !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(CreatedBox, { created: current.shared.created, copied: current.shared.copied, t }) : null,
       /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "dsf-pane-body", children: item.kind === "text" ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(TextPreview, { item, t }) : item.kind === "binary" ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "dsf-empty", children: t("pane.binary") }) : /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(MediaPreview, { item, t }) }),
       /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsf-hint", children: t("pane.live") })
     ] })
   ] });
 }
-function MediaCard({ entry, t, onPlay }) {
+function MediaCard({ entry, t, onPlay, quick, onShare }) {
   const look = kindLook(entry.kind ?? "video", t);
   return /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsf-media-card", children: [
     /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(GlyphTile, { name: look.glyph, tone: look.tone, label: look.label }),
@@ -388,7 +558,22 @@ function MediaCard({ entry, t, onPlay }) {
         entry.mtime !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { children: formatTime(entry.mtime) }) : null
       ] })
     ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("button", { type: "button", className: "dsf-btn dsf-btn-sm", "data-tinted": "true", onClick: () => onPlay(entry), children: t("preview.show") })
+    /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsf-item-actions", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("button", { type: "button", className: "dsf-btn dsf-btn-sm", "data-tinted": "true", onClick: () => onPlay(entry), children: t("preview.show") }),
+      /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(QuickShareButton, { state: quick, t, onShare: () => onShare(entry.path) })
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(QuickShareResult, { state: quick, t })
+  ] });
+}
+function FolderRow({ entry, t, onOpen, quick, onShare }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsf-media-card", "data-dir": "true", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(GlyphTile, { name: "dir", tone: "blue", label: t("preview.kind.dir") }),
+    /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("button", { type: "button", className: "dsf-row-open", title: entry.path, onClick: () => onOpen(entry.path), children: [
+      /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsf-media-name", children: entry.name }),
+      /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsf-chevron", "aria-hidden": "true", children: "\u203A" })
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "dsf-item-actions", children: /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(QuickShareButton, { state: quick, t, onShare: () => onShare(entry.path) }) }),
+    /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(QuickShareResult, { state: quick, t })
   ] });
 }
 function FilesharePage({ t }) {
@@ -396,6 +581,8 @@ function FilesharePage({ t }) {
   const [loadError, setLoadError] = (0, import_react.useState)(void 0);
   const [filter, setFilter] = (0, import_react.useState)("active");
   const [urls, setUrls] = (0, import_react.useState)({});
+  const [notice, setNotice] = (0, import_react.useState)(void 0);
+  const noticeTimer = (0, import_react.useRef)(void 0);
   const [path, setPath] = (0, import_react.useState)("");
   const [shareTtl, setShareTtl] = (0, import_react.useState)(60);
   const [shareLimit, setShareLimit] = (0, import_react.useState)(0);
@@ -406,7 +593,9 @@ function FilesharePage({ t }) {
   const [uploadMb, setUploadMb] = (0, import_react.useState)(512);
   const [uploadResult, setUploadResult] = (0, import_react.useState)(void 0);
   const [uploadError, setUploadError] = (0, import_react.useState)(void 0);
+  const [drop, setDrop] = (0, import_react.useState)(void 0);
   const [busy, setBusy] = (0, import_react.useState)(false);
+  const [revoking, setRevoking] = (0, import_react.useState)(void 0);
   const inflight = (0, import_react.useRef)(null);
   const [pane, setPane] = (0, import_react.useState)(void 0);
   const [previewPath, setPreviewPath] = (0, import_react.useState)("");
@@ -414,27 +603,34 @@ function FilesharePage({ t }) {
   const [recent, setRecent] = (0, import_react.useState)([]);
   const [recentBusy, setRecentBusy] = (0, import_react.useState)(false);
   const [folder, setFolder] = (0, import_react.useState)(void 0);
-  const [folderShare, setFolderShare] = (0, import_react.useState)(void 0);
+  const [quick, setQuick] = (0, import_react.useState)({});
+  const say = (text) => {
+    setNotice(text);
+    window.clearTimeout(noticeTimer.current);
+    noticeTimer.current = window.setTimeout(() => setNotice(void 0), 2600);
+  };
   const load = (0, import_react.useCallback)(() => {
     inflight.current?.abort();
     const controller = new AbortController();
     inflight.current = controller;
     fetchOverview(controller.signal).then(
       (next) => {
+        knownRoots = next.roots;
         setOverview(next);
         setLoadError(void 0);
       },
       (error) => {
-        if (!controller.signal.aborted) setLoadError(error instanceof Error ? error.message : String(error));
+        if (!controller.signal.aborted) setLoadError(describeError(error, t));
       }
     );
-  }, []);
+  }, [t]);
   (0, import_react.useEffect)(() => {
     load();
     const timer = window.setInterval(load, 15e3);
     return () => {
       window.clearInterval(timer);
       inflight.current?.abort();
+      window.clearTimeout(noticeTimer.current);
     };
   }, [load]);
   const loadRecent = (0, import_react.useCallback)(() => {
@@ -444,7 +640,7 @@ function FilesharePage({ t }) {
         setRecent(result.entries);
         setPreviewError(void 0);
       },
-      (error) => setPreviewError(t("error.action", { message: error instanceof Error ? error.message : String(error) }))
+      (error) => setPreviewError(describeError(error, t))
     ).finally(() => setRecentBusy(false));
   }, [t]);
   (0, import_react.useEffect)(() => {
@@ -465,241 +661,327 @@ function FilesharePage({ t }) {
     setPreviewError(void 0);
     browse(wanted).then(
       (result) => setFolder(result),
-      (error) => setPreviewError(t("error.action", { message: error instanceof Error ? error.message : String(error) }))
+      (error) => setPreviewError(describeError(error, t))
     );
   };
-  const remember = (created) => {
-    setUrls((previous) => ({ ...previous, [created.id]: fullUrl(created) }));
+  const makeShared = async (input) => {
+    const created = await createDownload(input);
+    const text = fullUrl(created);
+    setUrls((previous) => ({ ...previous, [created.id]: text }));
+    const copied = created.url !== null && await copyText(text);
+    load();
+    return { created, copied };
   };
   const onShare = async () => {
-    setBusy(true);
     setShareError(void 0);
+    if (path.trim() === "") {
+      setShareError(t("err.empty"));
+      return;
+    }
+    setBusy(true);
     try {
-      const created = await createDownload({ path: path.trim(), ttlMinutes: shareTtl, ...shareLimit > 0 ? { maxDownloads: shareLimit } : {} });
-      setShareResult(created);
-      remember(created);
-      load();
+      const result = await makeShared({ path: path.trim(), ttlMinutes: shareTtl, ...shareLimit > 0 ? { maxDownloads: shareLimit } : {} });
+      setShareResult(result);
+      if (result.copied) say(t("created.autoCopied"));
     } catch (error) {
-      setShareError(t("error.action", { message: error instanceof Error ? error.message : String(error) }));
+      setShareError(describeError(error, t));
     } finally {
       setBusy(false);
     }
+  };
+  const quickShare = (itemPath) => {
+    setQuick((previous) => ({ ...previous, [itemPath]: { busy: true } }));
+    makeShared({ path: itemPath, ttlMinutes: shareTtl, ...shareLimit > 0 ? { maxDownloads: shareLimit } : {} }).then(
+      (shared) => {
+        setQuick((previous) => ({ ...previous, [itemPath]: { busy: false, shared } }));
+        if (shared.copied) say(t("created.autoCopied"));
+      },
+      (error) => setQuick((previous) => ({ ...previous, [itemPath]: { busy: false, error: t("row.shareFailed", { message: describeError(error, t) }) } }))
+    );
   };
   const shareFromPane = async (itemPath) => {
-    const created = await createDownload({ path: itemPath, ttlMinutes: shareTtl });
-    remember(created);
-    load();
-    return created;
-  };
-  const onShareFolder = async (folderDir) => {
-    setBusy(true);
-    setFolderShare(void 0);
-    try {
-      const created = await createDownload({ path: folderDir, ttlMinutes: shareTtl, ...shareLimit > 0 ? { maxDownloads: shareLimit } : {} });
-      setFolderShare({ dir: folderDir, created });
-      remember(created);
-      load();
-    } catch (error) {
-      setFolderShare({ dir: folderDir, error: t("error.action", { message: error instanceof Error ? error.message : String(error) }) });
-    } finally {
-      setBusy(false);
-    }
+    const shared = await makeShared({ path: itemPath, ttlMinutes: shareTtl, ...shareLimit > 0 ? { maxDownloads: shareLimit } : {} });
+    if (shared.copied) say(t("created.autoCopied"));
+    return shared;
   };
   const onReceive = async () => {
     setBusy(true);
     setUploadError(void 0);
     try {
       const created = await createUpload({ ...dir.trim() !== "" ? { dir: dir.trim() } : {}, ttlMinutes: uploadTtl, maxMb: uploadMb });
-      setUploadResult(created);
-      remember(created);
+      const text = fullUrl(created);
+      setUrls((previous) => ({ ...previous, [created.id]: text }));
+      const copied = created.url !== null && await copyText(text);
+      setUploadResult({ created, copied });
+      if (copied) say(t("created.autoCopied"));
       load();
     } catch (error) {
-      setUploadError(t("error.action", { message: error instanceof Error ? error.message : String(error) }));
+      setUploadError(describeError(error, t));
     } finally {
       setBusy(false);
     }
   };
-  const onRevoke = async (id) => {
+  const onDropFiles = async (files) => {
+    const items = files.map((file) => ({ name: file.name, size: file.size, sent: 0 }));
+    setDrop({ phase: "uploading", items });
+    const update = (index, change) => {
+      items[index] = { ...items[index], ...change };
+      setDrop((previous) => previous === void 0 ? previous : { ...previous, items: [...items] });
+    };
+    const total = files.reduce((sum, file) => sum + file.size, 0);
+    let created;
     try {
-      await revoke(id);
+      created = await createUpload({
+        ...dir.trim() !== "" ? { dir: dir.trim() } : {},
+        ttlMinutes: 30,
+        maxFiles: Math.min(1e3, files.length),
+        maxMb: Math.max(1, Math.ceil(total / MIB)),
+        note: t("drop.title")
+      });
     } catch (error) {
-      setLoadError(t("error.action", { message: error instanceof Error ? error.message : String(error) }));
+      setDrop({ phase: "done", items, error: describeError(error, t) });
+      return;
+    }
+    for (const [index, file] of files.entries()) {
+      try {
+        const saved = await uploadFile(created, file, (sent) => update(index, { sent }));
+        update(index, { sent: file.size, saved: saved.name });
+      } catch (error) {
+        update(index, { error: describeError(error, t) });
+      }
+    }
+    await revoke(created.id).catch(() => void 0);
+    setDrop({ phase: "done", items: [...items], dir: created.name });
+    load();
+  };
+  const onRevoke = async (link) => {
+    setRevoking(link.id);
+    try {
+      await revoke(link.id);
+      say(t("list.revoked", { name: link.name }));
+    } catch (error) {
+      setLoadError(describeError(error, t));
+    } finally {
+      setRevoking(void 0);
     }
     load();
   };
-  const links = (overview?.links ?? []).filter((link) => filter === "all" || link.state === "active");
+  const allLinks = overview?.links ?? [];
+  const active = allLinks.filter((link) => link.state === "active");
+  const links = filter === "all" ? allLinks : active;
+  const nextExpiry = active.map((link) => link.expiresAt).sort()[0];
   const base = overview?.base ?? null;
-  return /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "dsf-page", children: /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsf-layout", children: [
-    /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsf-col", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("header", { className: "dsf-head", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsf-head-main", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(GlyphTile, { name: "link", tone: "blue", size: "lg" }),
-          /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { children: [
-            /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("h1", { className: "dsf-title", children: t("page.title") }),
-            /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("p", { className: "dsf-sub", children: t("page.subtitle") })
-          ] })
-        ] }),
-        /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("button", { type: "button", className: "dsf-btn", onClick: load, children: t("page.refresh") })
-      ] }),
-      overview !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "dsf-base", "data-missing": base === null ? "true" : "false", children: base === null ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { children: t("base.none") }) : /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)(import_jsx_runtime3.Fragment, { children: [
-        /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { children: t("base.label") }),
-        /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("b", { className: "dsf-mono", children: base }),
-        /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { children: t(overview.baseSource === "config" ? "base.config" : "base.browser") })
-      ] }) }) : null,
-      loadError !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "dsf-error", children: t("error.load", { message: loadError }) }) : null,
-      /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsf-cards", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("section", { className: "dsf-card", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsf-card-head", children: [
-            /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(GlyphTile, { name: "download", tone: "blue" }),
+  const ttlChoices = (values) => values.map((value) => ({ value, label: t(`ttl.${value}`) }));
+  return /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsf-page", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsf-layout", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsf-col", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("header", { className: "dsf-head", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsf-head-main", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(GlyphTile, { name: "link", tone: "blue", size: "lg" }),
             /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { children: [
-              /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("h2", { className: "dsf-card-title", children: t("share.title") }),
-              /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("p", { className: "dsf-card-sub", children: t("share.sub") })
+              /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("h1", { className: "dsf-title", children: t("page.title") }),
+              /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("p", { className: "dsf-sub", children: t("page.subtitle") })
             ] })
           ] }),
-          /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("label", { className: "dsf-field", children: [
-            /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsf-label", children: t("share.path") }),
-            /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("input", { className: "dsf-input", value: path, placeholder: "/srv/project/out/report.zip", onChange: (event) => setPath(event.target.value) }),
-            /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsf-hint", children: t("share.path.hint") })
+          /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("button", { type: "button", className: "dsf-btn", onClick: () => {
+            load();
+            loadRecent();
+          }, children: t("page.refresh") })
+        ] }),
+        overview !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsf-base", "data-missing": base === null ? "true" : "false", children: [
+          base === null ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { children: t("base.none") }) : /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)(import_jsx_runtime3.Fragment, { children: [
+            /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { children: t("base.label") }),
+            /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("b", { className: "dsf-mono", children: base }),
+            /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { children: t(overview.baseSource === "config" ? "base.config" : "base.browser") })
           ] }),
-          /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsf-row", children: [
-            /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("label", { className: "dsf-field", children: [
-              /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsf-label", children: t("share.ttl") }),
-              /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("select", { className: "dsf-select", value: shareTtl, onChange: (event) => setShareTtl(Number(event.target.value)), children: DOWNLOAD_TTLS.map((value) => /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("option", { value, children: t(`ttl.${value}`) }, value)) })
+          /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsf-base-summary", "data-soon": nextExpiry !== void 0 && isSoon(nextExpiry) ? "true" : "false", children: active.length === 0 ? t("head.none") : `${t("head.active", { count: active.length })}\uFF0C${t("head.next", { left: formatLeft(nextExpiry ?? "", t) })}` })
+        ] }) : null,
+        loadError !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "dsf-error", children: loadError }) : null,
+        /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsf-cards", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("section", { className: "dsf-card", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsf-card-head", children: [
+              /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(GlyphTile, { name: "download", tone: "blue" }),
+              /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { children: [
+                /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("h2", { className: "dsf-card-title", children: t("share.title") }),
+                /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("p", { className: "dsf-card-sub", children: t("share.sub") })
+              ] })
             ] }),
             /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("label", { className: "dsf-field", children: [
-              /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsf-label", children: t("share.limit") }),
-              /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("select", { className: "dsf-select", value: shareLimit, onChange: (event) => setShareLimit(Number(event.target.value)), children: [
-                /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("option", { value: 0, children: t("share.limit.none") }),
-                /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("option", { value: 1, children: t("share.limit.one") }),
-                /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("option", { value: 5, children: t("share.limit.five") })
+              /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsf-label", children: t("share.path") }),
+              /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(
+                "input",
+                {
+                  className: "dsf-input",
+                  value: path,
+                  placeholder: "/srv/project/out/report.zip",
+                  onChange: (event) => setPath(event.target.value),
+                  onKeyDown: (event) => {
+                    if (event.key === "Enter" && !busy) void onShare();
+                  }
+                }
+              ),
+              /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsf-hint", children: t("share.path.hint") })
+            ] }),
+            /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(Chips, { label: t("share.ttl"), value: shareTtl, options: ttlChoices(DOWNLOAD_TTLS), onChange: setShareTtl }),
+            /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(
+              Chips,
+              {
+                label: t("share.limit"),
+                value: shareLimit,
+                options: LIMITS.map((value) => ({ value, label: t(value === 0 ? "share.limit.none" : value === 1 ? "share.limit.one" : "share.limit.five") })),
+                onChange: setShareLimit
+              }
+            ),
+            /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("button", { type: "button", className: "dsf-btn dsf-btn-lg", "data-primary": "true", disabled: busy, onClick: () => {
+              void onShare();
+            }, children: t("share.submit") }),
+            shareError !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "dsf-error", children: shareError }) : null,
+            shareResult !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(CreatedBox, { created: shareResult.created, copied: shareResult.copied, t, onPlay: openPreview }) : null
+          ] }),
+          /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("section", { className: "dsf-card", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsf-card-head", children: [
+              /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(GlyphTile, { name: "upload", tone: "green" }),
+              /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { children: [
+                /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("h2", { className: "dsf-card-title", children: t("receive.title") }),
+                /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("p", { className: "dsf-card-sub", children: t("receive.sub") })
+              ] })
+            ] }),
+            /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("label", { className: "dsf-field", children: [
+              /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsf-label", children: t("receive.dir") }),
+              /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("input", { className: "dsf-input", value: dir, placeholder: overview?.defaults.inboxDir ?? "", onChange: (event) => setDir(event.target.value) }),
+              /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsf-hint", children: t("receive.dir.hint", { inbox: overview?.defaults.inboxDir ?? "" }) })
+            ] }),
+            /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(DropZone, { t, state: drop, onFiles: (files) => {
+              void onDropFiles(files);
+            }, onReset: () => setDrop(void 0) }),
+            /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(Chips, { label: t("share.ttl"), value: uploadTtl, options: ttlChoices(UPLOAD_TTLS), onChange: setUploadTtl }),
+            /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(
+              Chips,
+              {
+                label: t("receive.size"),
+                value: uploadMb,
+                options: UPLOAD_SIZES.map((value) => ({ value, label: value >= 1024 ? `${value / 1024} GB` : `${value} MB` })),
+                onChange: setUploadMb
+              }
+            ),
+            /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("button", { type: "button", className: "dsf-btn dsf-btn-lg", "data-primary": "true", disabled: busy, onClick: () => {
+              void onReceive();
+            }, children: t("receive.submit") }),
+            uploadError !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "dsf-error", children: uploadError }) : null,
+            uploadResult !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(CreatedBox, { created: uploadResult.created, copied: uploadResult.copied, t }) : null
+          ] })
+        ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("section", { className: "dsf-section", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsf-section-head", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { children: [
+              /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("h2", { className: "dsf-section-title", children: t("preview.title") }),
+              /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("p", { className: "dsf-section-sub", children: t("preview.sub") })
+            ] }),
+            /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsf-item-actions", children: [
+              /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("button", { type: "button", className: "dsf-btn dsf-btn-sm", onClick: () => openFolder(folder?.dir), children: t("preview.browse") }),
+              /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("button", { type: "button", className: "dsf-btn dsf-btn-sm", disabled: recentBusy, onClick: loadRecent, children: recentBusy ? t("preview.loading") : t("preview.refresh") })
+            ] })
+          ] }),
+          /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsf-preview-bar", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(
+              "input",
+              {
+                className: "dsf-input",
+                value: previewPath,
+                placeholder: t("preview.placeholder"),
+                onChange: (event) => setPreviewPath(event.target.value),
+                onKeyDown: (event) => {
+                  if (event.key === "Enter") playTyped();
+                }
+              }
+            ),
+            /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("button", { type: "button", className: "dsf-btn", "data-primary": "true", disabled: previewPath.trim() === "", onClick: playTyped, children: t("preview.show") })
+          ] }),
+          /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsf-hint", children: t("preview.hint") }),
+          previewError !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "dsf-error", children: previewError }) : null,
+          folder !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsf-folder", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsf-folder-head", children: [
+              /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("button", { type: "button", className: "dsf-btn dsf-btn-sm", onClick: () => openFolder(parentOf(folder.dir)), children: t("preview.up") }),
+              /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsf-mono dsf-folder-path", children: folder.dir }),
+              /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(QuickShareButton, { state: quick[folder.dir], t, label: t("preview.shareFolder"), onShare: () => quickShare(folder.dir) }),
+              /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("button", { type: "button", className: "dsf-btn dsf-btn-sm", onClick: () => setFolder(void 0), children: t("preview.closeFolder") })
+            ] }),
+            /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(QuickShareResult, { state: quick[folder.dir], t }),
+            folder.entries.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsf-empty", children: [
+              /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(GlyphTile, { name: "dir", tone: "gray" }),
+              t("preview.emptyFolder")
+            ] }) : /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "dsf-media-list", children: folder.entries.map((entry) => entry.dir ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(FolderRow, { entry, t, onOpen: openFolder, quick: quick[entry.path], onShare: quickShare }, entry.path) : /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(MediaCard, { entry, t, onPlay: openEntry, quick: quick[entry.path], onShare: quickShare }, entry.path)) })
+          ] }) : null,
+          recent.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsf-empty", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(GlyphTile, { name: "video", tone: "gray" }),
+            t("preview.empty")
+          ] }) : /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "dsf-media-list", children: recent.map((entry) => /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(MediaCard, { entry, t, onPlay: openEntry, quick: quick[entry.path], onShare: quickShare }, entry.path)) })
+        ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("section", { className: "dsf-section", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsf-section-head", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("h2", { className: "dsf-section-title", children: t("list.title") }),
+            /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsf-segmented", role: "tablist", children: [
+              /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("button", { type: "button", role: "tab", className: "dsf-segment", "data-on": filter === "active" ? "true" : "false", onClick: () => setFilter("active"), children: [
+                t("list.active"),
+                " ",
+                active.length
+              ] }),
+              /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("button", { type: "button", role: "tab", className: "dsf-segment", "data-on": filter === "all" ? "true" : "false", onClick: () => setFilter("all"), children: [
+                t("list.all"),
+                " ",
+                allLinks.length
               ] })
             ] })
           ] }),
-          /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("button", { type: "button", className: "dsf-btn dsf-btn-lg", "data-primary": "true", disabled: busy || path.trim() === "", onClick: () => {
-            void onShare();
-          }, children: t("share.submit") }),
-          shareError !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "dsf-error", children: shareError }) : null,
-          shareResult !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(CreatedBox, { created: shareResult, t, onPlay: openPreview }) : null
-        ] }),
-        /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("section", { className: "dsf-card", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsf-card-head", children: [
-            /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(GlyphTile, { name: "upload", tone: "green" }),
-            /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { children: [
-              /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("h2", { className: "dsf-card-title", children: t("receive.title") }),
-              /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("p", { className: "dsf-card-sub", children: t("receive.sub") })
-            ] })
-          ] }),
-          /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("label", { className: "dsf-field", children: [
-            /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsf-label", children: t("receive.dir") }),
-            /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("input", { className: "dsf-input", value: dir, placeholder: overview?.defaults.inboxDir ?? "", onChange: (event) => setDir(event.target.value) }),
-            /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsf-hint", children: t("receive.dir.hint", { inbox: overview?.defaults.inboxDir ?? "" }) })
-          ] }),
-          /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsf-row", children: [
-            /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("label", { className: "dsf-field", children: [
-              /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsf-label", children: t("share.ttl") }),
-              /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("select", { className: "dsf-select", value: uploadTtl, onChange: (event) => setUploadTtl(Number(event.target.value)), children: UPLOAD_TTLS.map((value) => /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("option", { value, children: t(`ttl.${value}`) }, value)) })
-            ] }),
-            /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("label", { className: "dsf-field", children: [
-              /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsf-label", children: t("receive.size") }),
-              /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("select", { className: "dsf-select", value: uploadMb, onChange: (event) => setUploadMb(Number(event.target.value)), children: UPLOAD_SIZES.map((value) => /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("option", { value, children: value >= 1024 ? `${value / 1024} GB` : `${value} MB` }, value)) })
-            ] })
-          ] }),
-          /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("button", { type: "button", className: "dsf-btn dsf-btn-lg", "data-primary": "true", disabled: busy, onClick: () => {
-            void onReceive();
-          }, children: t("receive.submit") }),
-          uploadError !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "dsf-error", children: uploadError }) : null,
-          uploadResult !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(CreatedBox, { created: uploadResult, t }) : null
-        ] })
-      ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("section", { className: "dsf-section", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsf-section-head", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { children: [
-            /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("h2", { className: "dsf-section-title", children: t("preview.title") }),
-            /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("p", { className: "dsf-section-sub", children: t("preview.sub") })
-          ] }),
-          /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsf-item-actions", children: [
-            /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("button", { type: "button", className: "dsf-btn dsf-btn-sm", onClick: () => openFolder(folder?.dir), children: t("preview.browse") }),
-            /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("button", { type: "button", className: "dsf-btn dsf-btn-sm", disabled: recentBusy, onClick: loadRecent, children: recentBusy ? t("preview.loading") : t("preview.refresh") })
-          ] })
-        ] }),
-        /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsf-preview-bar", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(
-            "input",
+          links.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsf-empty", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(GlyphTile, { name: "link", tone: "gray" }),
+            /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { children: t("list.empty") }),
+            /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsf-hint", children: t("list.emptyHint") })
+          ] }) : /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "dsf-list", children: links.map((link) => /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(
+            LinkRow,
             {
-              className: "dsf-input",
-              value: previewPath,
-              placeholder: t("preview.placeholder"),
-              onChange: (event) => setPreviewPath(event.target.value),
-              onKeyDown: (event) => {
-                if (event.key === "Enter") playTyped();
-              }
-            }
-          ),
-          /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("button", { type: "button", className: "dsf-btn", "data-primary": "true", disabled: previewPath.trim() === "", onClick: playTyped, children: t("preview.show") })
+              link,
+              url: urls[link.id],
+              t,
+              revoking: revoking === link.id,
+              onRevoke,
+              onPlay: openPreview,
+              quick: quick[link.path],
+              onReshare: quickShare
+            },
+            link.id
+          )) })
         ] }),
-        /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsf-hint", children: t("preview.hint") }),
-        previewError !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "dsf-error", children: previewError }) : null,
-        folder !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsf-folder", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsf-folder-head", children: [
-            /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("button", { type: "button", className: "dsf-btn dsf-btn-sm", onClick: () => openFolder(parentOf(folder.dir)), children: t("preview.up") }),
-            /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsf-mono dsf-folder-path", children: folder.dir }),
-            /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("button", { type: "button", className: "dsf-btn dsf-btn-sm", "data-tinted": "true", disabled: busy, onClick: () => {
-              void onShareFolder(folder.dir);
-            }, children: t("preview.shareFolder") }),
-            /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("button", { type: "button", className: "dsf-btn dsf-btn-sm", onClick: () => setFolder(void 0), children: t("preview.closeFolder") })
-          ] }),
-          folderShare?.error !== void 0 && folderShare.dir === folder.dir ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "dsf-error", children: folderShare.error }) : null,
-          folderShare?.created !== void 0 && folderShare.dir === folder.dir ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(CreatedBox, { created: folderShare.created, t }) : null,
-          folder.entries.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsf-empty", children: [
+        overview !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("section", { className: "dsf-section", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("h2", { className: "dsf-section-title", children: t("roots.title") }),
+          overview.roots.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsf-empty", children: [
             /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(GlyphTile, { name: "dir", tone: "gray" }),
-            t("preview.emptyFolder")
-          ] }) : /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "dsf-media-list", children: folder.entries.map((entry) => entry.dir ? /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("button", { type: "button", className: "dsf-media-card", "data-dir": "true", onClick: () => openFolder(entry.path), children: [
-            /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(GlyphTile, { name: "dir", tone: "blue", label: t("preview.kind.dir") }),
-            /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsf-media-name", title: entry.path, children: entry.name }),
-            /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsf-chevron", "aria-hidden": "true", children: "\u203A" })
-          ] }, entry.path) : /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(MediaCard, { entry, t, onPlay: openEntry }, entry.path)) })
-        ] }) : null,
-        recent.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsf-empty", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(GlyphTile, { name: "video", tone: "gray" }),
-          t("preview.empty")
-        ] }) : /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "dsf-media-list", children: recent.map((entry) => /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(MediaCard, { entry, t, onPlay: openEntry }, entry.path)) })
+            t("roots.none")
+          ] }) : /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "dsf-roots", children: overview.roots.map((root) => /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("span", { className: "dsf-root", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(GlyphTile, { name: "dir", tone: "blue" }),
+            /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsf-mono", children: root })
+          ] }, root)) })
+        ] }) : null
       ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("section", { className: "dsf-section", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsf-section-head", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("h2", { className: "dsf-section-title", children: t("list.title") }),
-          /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsf-segmented", role: "tablist", children: [
-            /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("button", { type: "button", role: "tab", className: "dsf-segment", "data-on": filter === "active" ? "true" : "false", onClick: () => setFilter("active"), children: t("list.active") }),
-            /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("button", { type: "button", role: "tab", className: "dsf-segment", "data-on": filter === "all" ? "true" : "false", onClick: () => setFilter("all"), children: t("list.all") })
-          ] })
-        ] }),
-        links.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsf-empty", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(GlyphTile, { name: "link", tone: "gray" }),
-          t("list.empty")
-        ] }) : /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "dsf-list", children: links.map((link) => /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(LinkRow, { link, url: urls[link.id], t, onRevoke, onPlay: openPreview }, link.id)) })
-      ] }),
-      overview !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("section", { className: "dsf-section", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("h2", { className: "dsf-section-title", children: t("roots.title") }),
-        overview.roots.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsf-empty", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(GlyphTile, { name: "dir", tone: "gray" }),
-          t("roots.none")
-        ] }) : /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "dsf-roots", children: overview.roots.map((root) => /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("span", { className: "dsf-root", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(GlyphTile, { name: "dir", tone: "blue" }),
-          /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsf-mono", children: root })
-        ] }, root)) })
-      ] }) : null
+      /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(PreviewPane, { item: pane, t, onClose: () => setPane(void 0), onShare: shareFromPane })
     ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(PreviewPane, { item: pane, t, onClose: () => setPane(void 0), onShare: shareFromPane })
-  ] }) });
+    notice !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsf-toast", role: "status", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(Glyph, { name: "check", size: 16 }),
+      notice
+    ] }) : null
+  ] });
 }
 function parentOf(dir) {
   const trimmed = dir.replace(/[\\/]+$/, "");
   const cut = trimmed.lastIndexOf("/");
   return cut <= 0 ? trimmed : trimmed.slice(0, cut);
 }
-function LinkRow({ link, url, t, onRevoke, onPlay }) {
+function LinkRow({ link, url, t, revoking, onRevoke, onPlay, quick, onReshare }) {
   const ended = link.state !== "active";
+  const soon = !ended && isSoon(link.expiresAt);
   const usage = link.kind === "download" ? link.maxDownloads !== null && link.maxDownloads !== void 0 ? t("list.downloadsOf", { count: link.downloads ?? 0, max: link.maxDownloads }) : t("list.downloads", { count: link.downloads ?? 0 }) : t("list.received", { count: link.files?.length ?? 0, max: link.maxFiles ?? 0, size: formatBytes(link.receivedBytes ?? 0) });
-  return /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsf-item", children: [
+  const reshare = !ended && url === void 0 && link.kind === "download";
+  return /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsf-item", "data-ended": ended ? "true" : "false", children: [
     /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(
       GlyphTile,
       {
@@ -713,23 +995,24 @@ function LinkRow({ link, url, t, onRevoke, onPlay }) {
         link.name,
         link.size !== void 0 ? ` \xB7 ${formatBytes(link.size)}` : ""
       ] }),
-      link.dir === true ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsf-item-meta", children: t("list.folder", { count: link.fileCount ?? 0 }) }) : null,
       /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("span", { className: "dsf-item-meta", children: [
         /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsf-state", "data-state": link.state, children: t(`list.state.${link.state}`) }),
-        /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { children: t(link.kind === "download" ? "list.kind.download" : "list.kind.upload") }),
-        /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { children: ended ? t("list.ended", { time: formatTime(link.revokedAt ?? link.expiresAt) }) : t("list.expires", { time: formatTime(link.expiresAt) }) }),
+        ended ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { children: t("list.ended", { time: formatTime(link.revokedAt ?? link.expiresAt) }) }) : /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "dsf-left", "data-soon": soon ? "true" : "false", title: t("list.expires", { time: formatTime(link.expiresAt) }), children: formatLeft(link.expiresAt, t) }),
         /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { children: usage }),
         /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { children: t(link.by === "page" ? "list.by.page" : "list.by.agent") }),
+        link.dir === true ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { children: t("list.folder", { count: link.fileCount ?? 0 }) }) : null,
         link.note !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { children: link.note }) : null
       ] })
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsf-item-actions", children: [
-      link.dir !== true ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("button", { type: "button", className: "dsf-btn dsf-btn-sm", "data-tinted": "true", onClick: () => onPlay(link.path, link.name), children: t("preview.show") }) : null,
-      url !== void 0 && !ended ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(CopyButton, { text: url, t, label: t("list.copy") }) : null,
-      !ended ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("button", { type: "button", className: "dsf-btn dsf-btn-sm", "data-danger": "true", onClick: () => {
-        void onRevoke(link.id);
+      !ended && url !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(CopyButton, { text: url, t, label: t("list.copy") }) : null,
+      reshare ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { title: t("list.noUrl"), children: /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(QuickShareButton, { state: quick, t, label: t("list.reshare"), onShare: () => onReshare(link.path) }) }) : null,
+      link.dir !== true ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("button", { type: "button", className: "dsf-btn dsf-btn-sm", onClick: () => onPlay(link.path, link.name), children: t("preview.show") }) : null,
+      !ended ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("button", { type: "button", className: "dsf-btn dsf-btn-sm", "data-danger": "true", disabled: revoking, onClick: () => {
+        void onRevoke(link);
       }, children: t("list.revoke") }) : null
     ] }),
+    reshare ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(QuickShareResult, { state: quick, t }) : null,
     link.kind === "upload" && (link.files?.length ?? 0) > 0 ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "dsf-files", children: link.files?.map((file) => /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("span", { className: "dsf-file-row", children: [
       /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("span", { className: "dsf-mono", children: [
         file.name,
@@ -835,6 +1118,40 @@ var zh = {
   "player.close": "\u5173\u95ED",
   "player.failed": "\u65E0\u6CD5\u64AD\u653E\uFF1A\u6D4F\u89C8\u5668\u4E0D\u652F\u6301\u8FD9\u4E2A\u683C\u5F0F\uFF0C\u6216\u6587\u4EF6\u5DF2\u88AB\u79FB\u8D70\u3002",
   "player.failedStatus": "\u65E0\u6CD5\u64AD\u653E\uFF1A\u670D\u52A1\u5668\u8FD4\u56DE {status}\u3002",
+  "created.autoCopied": "\u5DF2\u590D\u5236\u5230\u526A\u8D34\u677F\uFF0C\u76F4\u63A5\u7C98\u8D34\u5C31\u884C\u3002",
+  "created.copyFailed": "\u6D4F\u89C8\u5668\u6CA1\u5141\u8BB8\u81EA\u52A8\u590D\u5236\uFF0C\u70B9\u300C\u590D\u5236\u300D\u3002",
+  "drop.title": "\u76F4\u63A5\u4F20\u5230\u670D\u52A1\u5668",
+  "drop.hint": "\u62D6\u6587\u4EF6\u5230\u8FD9\u91CC\uFF0C\u6216\u70B9\u4E00\u4E0B\u9009\u6587\u4EF6\u3002\u4F20\u5B8C\u4F1A\u81EA\u52A8\u5173\u6389\u8FD9\u6B21\u7528\u7684\u4E34\u65F6\u94FE\u63A5\u3002",
+  "drop.active": "\u677E\u624B\u5F00\u59CB\u4E0A\u4F20",
+  "drop.uploading": "\u6B63\u5728\u4E0A\u4F20 {done}/{total}",
+  "drop.done": "{count} \u4E2A\u6587\u4EF6\u5DF2\u5B58\u5230 {dir}",
+  "drop.failed": "{name} \u6CA1\u4F20\u4E0A\uFF1A{message}",
+  "drop.again": "\u518D\u4F20\u4E00\u6279",
+  "row.share": "\u5206\u4EAB",
+  "row.sharing": "\u751F\u6210\u4E2D\u2026",
+  "row.shared": "\u94FE\u63A5\u5DF2\u590D\u5236",
+  "row.shareFailed": "\u6CA1\u5206\u4EAB\u6210\uFF1A{message}",
+  "head.active": "{count} \u4E2A\u94FE\u63A5\u6709\u6548",
+  "head.next": "\u6700\u65E9\u7684{left}",
+  "head.none": "\u73B0\u5728\u6CA1\u6709\u6709\u6548\u94FE\u63A5",
+  "left.now": "\u9A6C\u4E0A\u5931\u6548",
+  "left.min": "{n} \u5206\u949F\u540E\u5931\u6548",
+  "left.hour": "{n} \u5C0F\u65F6\u540E\u5931\u6548",
+  "left.day": "{n} \u5929\u540E\u5931\u6548",
+  "list.reshare": "\u91CD\u65B0\u5206\u4EAB",
+  "list.noUrl": "agent \u751F\u6210\u7684\u94FE\u63A5\u5B8C\u6574\u5730\u5740\u53EA\u5728 agent \u90A3\u91CC\uFF0C\u8981\u590D\u5236\u5C31\u70B9\u300C\u91CD\u65B0\u5206\u4EAB\u300D\u751F\u6210\u4E00\u4E2A\u65B0\u7684\u3002",
+  "list.emptyHint": "\u5728\u4E0A\u9762\u586B\u8DEF\u5F84\u5206\u4EAB\uFF0C\u6216\u5728\u6587\u4EF6\u5217\u8868\u91CC\u70B9\u300C\u5206\u4EAB\u300D\u3002",
+  "list.revoked": "\u5DF2\u64A4\u9500 {name}",
+  "err.outside": "\u8FD9\u4E2A\u8DEF\u5F84\u4E0D\u5728\u5141\u8BB8\u7684\u6587\u4EF6\u5939\u91CC\u3002\u5141\u8BB8\u7684\u6709\uFF1A{roots}",
+  "err.notFound": "\u627E\u4E0D\u5230\u8FD9\u4E2A\u6587\u4EF6\u6216\u6587\u4EF6\u5939\uFF0C\u68C0\u67E5\u4E00\u4E0B\u8DEF\u5F84\u3002",
+  "err.deny": "\u8FD9\u4E2A\u6587\u4EF6\u5728\u7981\u6B62\u5206\u4EAB\u7684\u540D\u5355\u91CC\uFF08\u6BD4\u5982 .env\u3001\u5BC6\u94A5\u6587\u4EF6\uFF09\u3002",
+  "err.tooMany": "\u6709\u6548\u94FE\u63A5\u592A\u591A\u4E86\uFF0C\u5148\u5728\u4E0B\u65B9\u64A4\u9500\u51E0\u4E2A\u4E0D\u7528\u7684\u3002",
+  "err.tooBig": "\u6587\u4EF6\u5939\u592A\u5927\u6216\u6587\u4EF6\u592A\u591A\uFF0C\u5148\u6253\u5305\u518D\u5206\u4EAB\u3002",
+  "err.empty": "\u5148\u586B\u4E00\u4E2A\u8DEF\u5F84\u3002",
+  "err.relative": "\u8981\u586B\u7EDD\u5BF9\u8DEF\u5F84\uFF0C\u4EE5 / \u5F00\u5934\u3002",
+  "err.network": "\u8FDE\u4E0D\u4E0A DSH\uFF0C\u68C0\u67E5\u7F51\u7EDC\u540E\u5237\u65B0\u9875\u9762\u3002",
+  "err.login": "\u767B\u5F55\u5DF2\u8FC7\u671F\uFF0C\u5237\u65B0\u9875\u9762\u91CD\u65B0\u767B\u5F55\u3002",
+  "err.capacity": "\u8D85\u51FA\u5BB9\u91CF\uFF1A{message}",
   "error.load": "\u8BFB\u53D6\u5931\u8D25\uFF1A{message}",
   "error.action": "\u64CD\u4F5C\u5931\u8D25\uFF1A{message}"
 };
@@ -930,6 +1247,40 @@ var en = {
   "player.close": "Close",
   "player.failed": "Cannot play: the browser does not support this format, or the file moved.",
   "player.failedStatus": "Cannot play: the server answered {status}.",
+  "created.autoCopied": "Copied to the clipboard; just paste it.",
+  "created.copyFailed": 'The browser blocked auto copy; press "Copy".',
+  "drop.title": "Upload to the server",
+  "drop.hint": "Drop files here, or click to pick. The temporary link used for this is closed afterwards.",
+  "drop.active": "Release to upload",
+  "drop.uploading": "Uploading {done}/{total}",
+  "drop.done": "{count} file(s) saved to {dir}",
+  "drop.failed": "{name} failed: {message}",
+  "drop.again": "Upload more",
+  "row.share": "Share",
+  "row.sharing": "Creating\u2026",
+  "row.shared": "Link copied",
+  "row.shareFailed": "Could not share: {message}",
+  "head.active": "{count} active link(s)",
+  "head.next": "the first one {left}",
+  "head.none": "No active links",
+  "left.now": "expires now",
+  "left.min": "expires in {n} min",
+  "left.hour": "expires in {n} h",
+  "left.day": "expires in {n} d",
+  "list.reshare": "Share again",
+  "list.noUrl": 'Only the agent has the full address of links it made; use "Share again" for a new one you can copy.',
+  "list.emptyHint": 'Share a path above, or press "Share" on a file below.',
+  "list.revoked": "Revoked {name}",
+  "err.outside": "That path is outside the allowed folders: {roots}",
+  "err.notFound": "No such file or folder; check the path.",
+  "err.deny": "That file is on the never-share list (like .env or keys).",
+  "err.tooMany": "Too many active links; revoke some below first.",
+  "err.tooBig": "The folder is too big or has too many files; pack it first.",
+  "err.empty": "Enter a path first.",
+  "err.relative": "Use an absolute path starting with /.",
+  "err.network": "Cannot reach DSH; check the network and refresh.",
+  "err.login": "Your login expired; refresh the page to sign in again.",
+  "err.capacity": "Over capacity: {message}",
   "error.load": "Could not load: {message}",
   "error.action": "Failed: {message}"
 };
@@ -1170,6 +1521,64 @@ body[data-ds-dark-theme] .dsf-folder { background: #111113; }
 .dsf-audio { width: 100%; margin: 16px 0; }
 .dsf-image { display: block; max-width: 100%; max-height: 68vh; object-fit: contain; border-radius: 12px; margin: 0 auto; }
 
+/* One-tap choices instead of dropdowns. */
+.dsf-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.dsf-chip {
+  height: 32px; padding: 0 14px; border: 0; border-radius: 980px; cursor: pointer; font-size: 13px; font-weight: 500;
+  background: var(--dsf-fill); color: var(--dsf-text); transition: background-color .15s ease, color .15s ease;
+}
+.dsf-chip:hover { background: var(--dsf-fill-hover); }
+.dsf-chip[data-on="true"] { background: var(--dsf-text); color: var(--dsf-card); }
+.dsf-chip:focus-visible { outline: 0; box-shadow: 0 0 0 4px color-mix(in srgb, var(--dsf-accent) 35%, transparent); }
+
+/* Drop zone: files go straight to the server. */
+.dsf-drop-wrap { display: flex; flex-direction: column; gap: 8px; }
+.dsf-drop {
+  display: flex; align-items: center; gap: 14px; padding: 18px; border-radius: 14px; cursor: pointer;
+  border: 1.5px dashed color-mix(in srgb, var(--dsf-text) 22%, transparent); background: var(--dsf-card-2);
+  transition: border-color .15s ease, background-color .15s ease;
+}
+.dsf-drop:hover, .dsf-drop[data-over="true"] { border-color: var(--dsf-ok); background: color-mix(in srgb, var(--dsf-ok) 8%, var(--dsf-card)); }
+.dsf-drop[data-busy="true"] { cursor: progress; }
+.dsf-drop:focus-visible { outline: 0; box-shadow: 0 0 0 4px color-mix(in srgb, var(--dsf-accent) 30%, transparent); }
+.dsf-drop-text { display: flex; flex-direction: column; min-width: 0; }
+.dsf-drop-title { font-weight: 600; font-size: 15px; }
+.dsf-drop-list { display: flex; flex-direction: column; gap: 6px; }
+.dsf-drop-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; align-items: center; font-size: 13px; }
+.dsf-drop-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dsf-drop-size { color: var(--dsf-text-2); white-space: nowrap; }
+.dsf-drop-item[data-state="error"] .dsf-drop-size { color: var(--dsf-bad); white-space: normal; }
+.dsf-progress { grid-column: 1 / -1; height: 4px; border-radius: 2px; background: var(--dsf-fill); overflow: hidden; }
+.dsf-progress > span { display: block; height: 100%; border-radius: 2px; background: var(--dsf-accent); transition: width .2s ease; }
+.dsf-drop-item[data-state="done"] .dsf-progress > span { background: var(--dsf-ok); }
+.dsf-drop-item[data-state="error"] .dsf-progress > span { background: var(--dsf-bad); }
+.dsf-drop-done { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 13px; font-weight: 600; color: var(--dsf-ok); }
+.dsf-drop-done > span { display: inline-flex; align-items: center; gap: 6px; }
+
+/* Row extras: the link a row just made, or why it failed. */
+.dsf-row-extra { grid-column: 2 / -1; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.dsf-row-link .dsf-mono { flex: 1 1 220px; min-width: 0; padding: 6px 10px; border-radius: 8px; background: var(--dsf-card-2); user-select: all; }
+.dsf-error-sm { padding: 6px 10px; font-size: 12.5px; }
+.dsf-row-open { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; height: 100%; padding: 6px 0; border: 0; background: transparent; cursor: pointer; text-align: left; }
+.dsf-row-open:hover .dsf-media-name { color: var(--dsf-accent); }
+
+/* Time left, in words; orange when under 10 minutes. */
+.dsf-left { font-weight: 500; color: var(--dsf-text); }
+.dsf-left[data-soon="true"] { color: var(--dsf-warn); font-weight: 600; }
+.dsf-item[data-ended="true"] .dsf-item-name { color: var(--dsf-text-2); }
+.dsf-base-summary { margin-left: auto; padding: 3px 10px; border-radius: 980px; background: var(--dsf-fill); color: var(--dsf-text); font-weight: 500; }
+.dsf-base-summary[data-soon="true"] { background: color-mix(in srgb, var(--dsf-warn) 16%, transparent); }
+
+/* Brief confirmation at the bottom: copied, revoked. */
+.dsf-toast {
+  position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); z-index: 20;
+  display: inline-flex; align-items: center; gap: 8px; max-width: calc(100vw - 32px); padding: 10px 18px; border-radius: 980px;
+  background: var(--dsf-text); color: var(--dsf-card); font-size: 14px; font-weight: 500; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2);
+  animation: dsf-toast-in .2s ease;
+}
+@keyframes dsf-toast-in { from { opacity: 0; transform: translate(-50%, 8px); } to { opacity: 1; transform: translate(-50%, 0); } }
+@media (prefers-reduced-motion: reduce) { .dsf-toast { animation: none; } .dsf-btn, .dsf-chip, .dsf-progress > span { transition: none; } }
+
 @container (max-width: 1080px) {
   .dsf-layout { grid-template-columns: minmax(0, 1fr); padding: 0 0 40px; }
   .dsf-pane { position: static; max-height: none; margin: 0 28px; }
@@ -1187,7 +1596,8 @@ body[data-ds-dark-theme] .dsf-folder { background: #111113; }
   .dsf-pane { margin: 0 16px; padding: 18px; }
   .dsf-item, .dsf-media-card { grid-template-columns: auto minmax(0, 1fr); padding: 12px 14px; }
   .dsf-item-actions { grid-column: 2 / -1; justify-content: flex-start; }
-  .dsf-media-card > .dsf-btn { grid-column: 2 / -1; justify-self: start; }
+  .dsf-media-card > .dsf-item-actions { grid-column: 2 / -1; justify-content: flex-start; }
+  .dsf-base-summary { margin-left: 0; }
   .dsf-item + .dsf-item::before, .dsf-media-card + .dsf-media-card::before { left: 62px; }
   .dsf-files { grid-column: 1 / -1; }
 }

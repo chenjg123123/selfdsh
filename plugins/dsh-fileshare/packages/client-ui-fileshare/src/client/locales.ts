@@ -107,6 +107,47 @@ export const zh = {
   'player.failed': '无法播放：浏览器不支持这个格式，或文件已被移走。',
   'player.failedStatus': '无法播放：服务器返回 {status}。',
 
+  'created.autoCopied': '已复制到剪贴板，直接粘贴就行。',
+  'created.copyFailed': '浏览器没允许自动复制，点「复制」。',
+
+  'drop.title': '直接传到服务器',
+  'drop.hint': '拖文件到这里，或点一下选文件。传完会自动关掉这次用的临时链接。',
+  'drop.active': '松手开始上传',
+  'drop.uploading': '正在上传 {done}/{total}',
+  'drop.done': '{count} 个文件已存到 {dir}',
+  'drop.failed': '{name} 没传上：{message}',
+  'drop.again': '再传一批',
+
+  'row.share': '分享',
+  'row.sharing': '生成中…',
+  'row.shared': '链接已复制',
+  'row.shareFailed': '没分享成：{message}',
+
+  'head.active': '{count} 个链接有效',
+  'head.next': '最早的{left}',
+  'head.none': '现在没有有效链接',
+
+  'left.now': '马上失效',
+  'left.min': '{n} 分钟后失效',
+  'left.hour': '{n} 小时后失效',
+  'left.day': '{n} 天后失效',
+
+  'list.reshare': '重新分享',
+  'list.noUrl': 'agent 生成的链接完整地址只在 agent 那里，要复制就点「重新分享」生成一个新的。',
+  'list.emptyHint': '在上面填路径分享，或在文件列表里点「分享」。',
+  'list.revoked': '已撤销 {name}',
+
+  'err.outside': '这个路径不在允许的文件夹里。允许的有：{roots}',
+  'err.notFound': '找不到这个文件或文件夹，检查一下路径。',
+  'err.deny': '这个文件在禁止分享的名单里（比如 .env、密钥文件）。',
+  'err.tooMany': '有效链接太多了，先在下方撤销几个不用的。',
+  'err.tooBig': '文件夹太大或文件太多，先打包再分享。',
+  'err.empty': '先填一个路径。',
+  'err.relative': '要填绝对路径，以 / 开头。',
+  'err.network': '连不上 DSH，检查网络后刷新页面。',
+  'err.login': '登录已过期，刷新页面重新登录。',
+  'err.capacity': '超出容量：{message}',
+
   'error.load': '读取失败：{message}',
   'error.action': '操作失败：{message}',
 }
@@ -213,6 +254,47 @@ export const en: Record<keyof typeof zh, string> = {
   'player.close': 'Close',
   'player.failed': 'Cannot play: the browser does not support this format, or the file moved.',
   'player.failedStatus': 'Cannot play: the server answered {status}.',
+
+  'created.autoCopied': 'Copied to the clipboard; just paste it.',
+  'created.copyFailed': 'The browser blocked auto copy; press "Copy".',
+
+  'drop.title': 'Upload to the server',
+  'drop.hint': 'Drop files here, or click to pick. The temporary link used for this is closed afterwards.',
+  'drop.active': 'Release to upload',
+  'drop.uploading': 'Uploading {done}/{total}',
+  'drop.done': '{count} file(s) saved to {dir}',
+  'drop.failed': '{name} failed: {message}',
+  'drop.again': 'Upload more',
+
+  'row.share': 'Share',
+  'row.sharing': 'Creating…',
+  'row.shared': 'Link copied',
+  'row.shareFailed': 'Could not share: {message}',
+
+  'head.active': '{count} active link(s)',
+  'head.next': 'the first one {left}',
+  'head.none': 'No active links',
+
+  'left.now': 'expires now',
+  'left.min': 'expires in {n} min',
+  'left.hour': 'expires in {n} h',
+  'left.day': 'expires in {n} d',
+
+  'list.reshare': 'Share again',
+  'list.noUrl': 'Only the agent has the full address of links it made; use "Share again" for a new one you can copy.',
+  'list.emptyHint': 'Share a path above, or press "Share" on a file below.',
+  'list.revoked': 'Revoked {name}',
+
+  'err.outside': 'That path is outside the allowed folders: {roots}',
+  'err.notFound': 'No such file or folder; check the path.',
+  'err.deny': 'That file is on the never-share list (like .env or keys).',
+  'err.tooMany': 'Too many active links; revoke some below first.',
+  'err.tooBig': 'The folder is too big or has too many files; pack it first.',
+  'err.empty': 'Enter a path first.',
+  'err.relative': 'Use an absolute path starting with /.',
+  'err.network': 'Cannot reach DSH; check the network and refresh.',
+  'err.login': 'Your login expired; refresh the page to sign in again.',
+  'err.capacity': 'Over capacity: {message}',
 
   'error.load': 'Could not load: {message}',
   'error.action': 'Failed: {message}',

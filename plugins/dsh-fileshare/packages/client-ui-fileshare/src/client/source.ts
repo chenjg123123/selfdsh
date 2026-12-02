@@ -210,3 +210,34 @@ export function createUpload(input: { dir?: string; ttlMinutes: number; maxFiles
 export function revoke(id: string): Promise<LinkView> {
   return call<LinkView>('revoke', { id })
 }
+
+/**
+ * Put one file through an upload link made by this page (the same route a
+ * recipient's browser or `curl -T` uses). Reports progress; resolves with the
+ * name the server saved it under, rejects with the server's own message.
+ */
+export function uploadFile(link: Created, file: File, onProgress: (sent: number) => void): Promise<{ name: string; size: number }> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest()
+    xhr.open('PUT', `${link.path}${encodeURIComponent(file.name)}`)
+    xhr.upload.onprogress = (event) => { onProgress(event.loaded) }
+    xhr.onerror = () => reject(new SourceError('network error'))
+    xhr.onload = () => {
+      let body: { ok?: boolean; name?: string; size?: number; error?: string } | undefined
+      try { body = JSON.parse(xhr.responseText) as typeof body } catch { body = undefined }
+      if (xhr.status >= 200 && xhr.status < 300 && body?.ok === true) resolve({ name: body.name ?? file.name, size: body.size ?? file.size })
+      else reject(new SourceError(body?.error ?? `HTTP ${xhr.status}`, xhr.status))
+    }
+    xhr.send(file)
+  })
+}
+
+/** Write text to the clipboard; false when the browser refuses. */
+export async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text)
+    return true
+  } catch {
+    return false
+  }
+}
