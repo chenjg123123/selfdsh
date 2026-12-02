@@ -6,7 +6,7 @@ import { CONTROLLER, TOKEN, assertNoToken, callRoute, fakeLogger, findRoute, jso
 
 const A = name => `${ADMIN_BASE}/${name}`
 const PATHS = ['overview', 'agents', 'tasks', 'task', 'requests', 'session', 'timeline', 'metrics'].map(A)
-const ALL_PATHS = [...PATHS, A('ack'), A('cancel'), A('answer')]
+const ALL_PATHS = [...PATHS, A('ack'), A('cancel'), A('retry'), A('answer')]
 const errorOf = res => res.json().error
 
 // --- hub fixtures, with fields that must NOT pass the whitelist ---------------------
@@ -68,7 +68,7 @@ function setup(handler = ROUTES, options = {}) {
 
 const keys = obj => Object.keys(obj).sort()
 
-test('route table: six read-only admin routes plus ack and cancel; no worker /v1 routes any more', () => {
+test('route table: the read-only admin routes plus ack, cancel, retry and answer; no worker /v1 routes any more', () => {
   const { adminRoutes } = setup()
   assert.deepEqual(adminRoutes.map(r => r.path).sort(), [...ALL_PATHS].sort())
   for (const r of adminRoutes) {
@@ -433,6 +433,27 @@ test('cancel: POST with a JSON body only; forwarded to /v1/ctl/cancel with a rea
   assert.equal(res.json().task.status, 'cancelled')
   assert.equal(calls.at(-1).path, '/v1/ctl/cancel')
   assertNoToken(res.text)
+})
+
+test('retry: POST with a JSON body only; forwarded to /v1/ctl/retry; the task is queued again; hub refusals pass through', async () => {
+  const { route, calls } = setup({ ...ROUTES, 'POST /v1/ctl/retry': { body: { task: { ...HUB_TASK, status: 'pending', attempts: 0 } } } })
+  const retry = route(A('retry'))
+  assert.equal((await callRoute(retry, { method: 'GET' })).statusCode, 405)
+  const form = await callRoute(retry, { method: 'POST', headers: { 'content-type': 'text/plain' }, body: 'task_id=t1' })
+  assert.equal(form.statusCode, 415, 'a cross-site simple post is refused')
+  assert.equal((await callRoute(retry, { method: 'POST', headers: jsonHeaders(), body: {} })).statusCode, 400)
+  assert.equal(calls.length, 0)
+  const res = await callRoute(retry, { method: 'POST', headers: jsonHeaders(), body: { task_id: 't1' } })
+  assert.equal(res.statusCode, 200)
+  assert.equal(res.json().task.status, 'pending')
+  assert.equal(calls.at(-1).path, '/v1/ctl/retry')
+  assert.equal(calls.at(-1).json.task_id, 't1')
+  assertNoToken(res.text)
+
+  const refused = setup({ ...ROUTES, 'POST /v1/ctl/retry': { status: 409, body: { error: { code: 'task-active', message: 'task is running; cancel it first' } } } })
+  const no = await callRoute(refused.route(A('retry')), { method: 'POST', headers: jsonHeaders(), body: { task_id: 't1' } })
+  assert.equal(no.statusCode, 409)
+  assert.equal(errorOf(no).code, 'task-active')
 })
 
 test('answer: POST JSON only, forwarded to /v1/ctl/answer; the new row carries the phase', async () => {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { LANES, agentGroups, answerable, durationParts, percentOf, clearActionOf, fallbackReason, fallbackTasks, laneOf, lanesOf, registeredBy, selfParts, selfWorkers, stageOf, timeline } from '../src/client/desk.ts'
+import { DESK_LANES, LANES, agentGroups, matchesQuery, needOf, needsYou, retryable, answerable, durationParts, percentOf, clearActionOf, fallbackReason, fallbackTasks, laneOf, lanesOf, registeredBy, selfParts, selfWorkers, stageOf, timeline } from '../src/client/desk.ts'
 
 const task = (over = {}) => ({ task_id: 't', agent: 'pool:code', type: 'code', title: 'x', status: 'running', priority: 'normal', attempts: 1, created_at: '2026-11-24T10:00:00.000Z', depends_on: [], ...over })
 const agent = (over = {}) => ({ agent_id: 'a', capabilities: [], revoked: false, online: true, running_tasks: [], ...over })
@@ -132,4 +132,42 @@ test('busy counts only the tasks the DSH is really on, not its whole unfinished 
   assert.equal(quick.busy, 2, 'the panel shows this: running + accepted, not gone quiet')
   assert.equal(quick.waiting, 2, 'the queued one and the one past its lease wait for it')
   assert.notEqual(quick.busy, quick.tasks.length, 'the whole queue is not work in progress')
+})
+
+test('needOf: a question asks for an answer; an unhandled failure asks to be retried or put away', () => {
+  assert.equal(needOf(task({ status: 'running', stage: 'needs_input' })), 'answer')
+  assert.equal(needOf(task({ status: 'completed', result: { status: 'partial', needs_input: 'which branch?', output_count: 0 } })), 'answer')
+  assert.equal(needOf(task({ status: 'failed' })), 'failed')
+  assert.equal(needOf(task({ status: 'dead' })), 'failed')
+  assert.equal(needOf(task({ status: 'failed', acknowledged: true })), undefined)
+  assert.equal(needOf(task({ status: 'failed', in_history: true })), undefined)
+  for (const status of ['pending', 'accepted', 'running', 'completed', 'cancelled']) assert.equal(needOf(task({ status })), undefined)
+})
+
+test('needsYou: questions first, then failures, newest first within each', () => {
+  const list = needsYou([
+    task({ task_id: 'f-old', status: 'failed', updated_at: '2026-11-24T10:01:00.000Z' }),
+    task({ task_id: 'run', status: 'running' }),
+    task({ task_id: 'q-old', status: 'running', stage: 'needs_input', updated_at: '2026-11-24T10:02:00.000Z' }),
+    task({ task_id: 'f-new', status: 'dead', updated_at: '2026-11-24T10:09:00.000Z' }),
+    task({ task_id: 'q-new', status: 'running', stage: 'needs_input', updated_at: '2026-11-24T10:08:00.000Z' }),
+  ])
+  assert.deepEqual(list.map(t => t.task_id), ['q-new', 'q-old', 'f-new', 'f-old'])
+  assert.deepEqual(DESK_LANES, ['running', 'claimed', 'queued', 'ended'])
+})
+
+test('matchesQuery: every word must appear somewhere, any case; empty matches all', () => {
+  const row = task({ task_id: 'ui_t04', title: 'Build the Login page', agent: 'pool:code', assigned_to: 'mac-studio', dsh_profile: 'web', origin: { kind: 'local', executor: 'dsh-web' } })
+  assert.equal(matchesQuery(row, ''), true)
+  assert.equal(matchesQuery(row, '  '), true)
+  assert.equal(matchesQuery(row, 'login'), true)
+  assert.equal(matchesQuery(row, 'LOGIN mac'), true)
+  assert.equal(matchesQuery(row, 'ui_t04'), true)
+  assert.equal(matchesQuery(row, 'dsh-web'), true)
+  assert.equal(matchesQuery(row, 'login win'), false)
+})
+
+test('retryable: only a task that ended without success', () => {
+  for (const status of ['failed', 'dead', 'cancelled']) assert.equal(retryable(task({ status })), true)
+  for (const status of ['pending', 'accepted', 'running', 'completed']) assert.equal(retryable(task({ status })), false)
 })

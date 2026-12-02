@@ -47,6 +47,49 @@ export function clearActionOf(task: Pick<TaskRow, 'status'>): 'ack' | 'cancel' {
   return isFinished(task) ? 'ack' : 'cancel'
 }
 
+/**
+ * Why a task needs the user now, or undefined:
+ *   - `answer`: a worker asked a question (the 等你回复 lane);
+ *   - `failed`: it failed or used up its retries and nobody has put it away yet
+ *     (retry it, or put it away).
+ * Before, a failed task sat folded inside 已结束 where nobody saw it.
+ */
+export type NeedKind = 'answer' | 'failed'
+
+export function needOf(task: Pick<TaskRow, 'status' | 'stage'> & { readonly result?: { readonly status: string; readonly needs_input?: string | undefined } | undefined } & Partial<Pick<TaskRow, 'acknowledged' | 'in_history'>>): NeedKind | undefined {
+  if (laneOf(task) === 'waiting') return 'answer'
+  const handled = task.acknowledged === true || task.in_history === true
+  if (!handled && (task.status === 'failed' || task.status === 'dead')) return 'failed'
+  return undefined
+}
+
+/** Tasks that need the user, questions first, then failures; newest first inside each. */
+export function needsYou(tasks: readonly TaskRow[]): TaskRow[] {
+  const at = (task: TaskRow): string => task.updated_at ?? task.finished_at ?? task.created_at
+  const rank = (task: TaskRow): number => (needOf(task) === 'answer' ? 0 : 1)
+  return tasks.filter(task => needOf(task) !== undefined).sort((a, b) => rank(a) - rank(b) || at(b).localeCompare(at(a)))
+}
+
+/** Lanes in the order the desk shows them: what moves first, the queue next, the ended last. */
+export const DESK_LANES: readonly Lane[] = ['running', 'claimed', 'queued', 'ended']
+
+/**
+ * Whether a task matches what was typed in the search box: every word must appear
+ * in its title, id, agent, executor or profile (case-insensitive).
+ */
+export function matchesQuery(task: Pick<TaskRow, 'task_id' | 'title' | 'agent'> & Partial<Pick<TaskRow, 'assigned_to' | 'dsh_profile' | 'message'>> & { readonly origin?: { readonly executor?: string | undefined } | undefined }, query: string): boolean {
+  const words = query.trim().toLowerCase().split(/\s+/).filter(word => word !== '')
+  if (words.length === 0) return true
+  const hay = [task.title, task.task_id, task.agent, task.assigned_to, task.dsh_profile, task.origin?.executor, task.message]
+    .filter((part): part is string => typeof part === 'string' && part !== '').join(' ').toLowerCase()
+  return words.every(word => hay.includes(word))
+}
+
+/** Whether the desk can send a task round again (the hub's retry: failed, dead or cancelled). */
+export function retryable(task: Pick<TaskRow, 'status'>): boolean {
+  return task.status === 'failed' || task.status === 'dead' || task.status === 'cancelled'
+}
+
 /** Tasks per lane, newest activity first inside a lane. */
 export function lanesOf(tasks: readonly TaskRow[]): Record<Lane, TaskRow[]> {
   const out: Record<Lane, TaskRow[]> = { queued: [], claimed: [], running: [], waiting: [], ended: [] }

@@ -41,12 +41,12 @@ import type { KeyboardEvent, ReactNode } from 'react'
 
 import { AGENT_STATUSES, TASK_STATUSES } from './contract.ts'
 import type { AgentStatus, AgentView, AgentsDoc, AnswerView, HistoryEvent, MetricRow, MetricsDoc, Overview, RequestView, RequestsDoc, SessionDoc, SessionEntry, TaskDetail, TaskDoc, TaskFilter, TaskRow, TaskStatus, TasksDoc, TimelineDoc } from './contract.ts'
-import { LANES, agentGroups, answerable, clearActionOf, durationParts, fallbackReason, fallbackTasks, laneOf, lanesOf, percentOf, registeredBy, selfWorkers, stageOf, timeline } from './desk.ts'
+import { DESK_LANES, agentGroups, answerable, clearActionOf, durationParts, fallbackReason, fallbackTasks, laneOf, lanesOf, matchesQuery, needOf, needsYou, percentOf, registeredBy, retryable, selfWorkers, stageOf, timeline } from './desk.ts'
 import type { AgentGroup, Lane, SelfWorker } from './desk.ts'
 import { absolute, agentCounts, agentStatus, bytes, clock, percent, presence, relative, sortAgents, until } from './format.ts'
 import { HubIcon } from './HubIcon.tsx'
 import type { Translate } from './locales.ts'
-import { SourceError, ackTask, answerTask, cancelTask, fetchAgents, fetchMetrics, fetchOverview, fetchRequests, fetchSession, fetchTask, fetchTasks, fetchTimeline } from './source.ts'
+import { SourceError, ackTask, answerTask, cancelTask, retryTask, fetchAgents, fetchMetrics, fetchOverview, fetchRequests, fetchSession, fetchTask, fetchTasks, fetchTimeline } from './source.ts'
 
 /** Auto-refresh period. */
 export const REFRESH_MS = 10_000
@@ -95,12 +95,106 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-/** Whole-page failure text, chosen by HTTP status. */
+/**
+ * Whole-page failure text, chosen by HTTP status and the host's error code, so it
+ * says what to do. The hub's own message is not shown for a network failure: it
+ * names the hub's address, which is not for the page.
+ */
 function failureText(error: unknown, t: Translate): string {
   const status = error instanceof SourceError ? error.status : undefined
+  const code = error instanceof SourceError ? error.code : undefined
   if (status === 401) return t('error.login')
   if (status === 403) return t('error.forbidden')
+  if (code === 'hub-unreachable') return t('error.hub.unreachable')
+  if (code === 'hub-not-configured' || code === 'hub-token-missing' || code === 'hub-ca-unreadable') return t('error.hub.config')
+  if (code === 'hub-unauthorized' || code === 'hub-token-mismatch') return t('error.hub.token')
+  if (code !== undefined && code.startsWith('hub-')) return t('error.hub.other', { code })
   return `${t('error.unavailable')} (${messageOf(error)})`
+}
+
+/** The hub's own message never reaches the page when the host names a hub error (it can hold the hub's address). */
+function hubFailure(error: unknown): boolean {
+  return error instanceof SourceError && (error.status === 401 || error.status === 403 || (error.code !== undefined && error.code.startsWith('hub-')))
+}
+
+/** A reason to put inside a sentence: what to do for a hub error, else the message. */
+function shortError(error: unknown, t: Translate): string {
+  return hubFailure(error) ? failureText(error, t) : messageOf(error)
+}
+
+/** A short reason for a failed button. */
+function actionError(error: unknown, t: Translate): string {
+  return hubFailure(error) ? failureText(error, t) : t('act.failed', { error: messageOf(error) })
+}
+
+/**
+ * One button's call: busy while it runs, its error next to it, a short "done" line
+ * after it worked (the lists are read again right away).
+ */
+function useAction(onDone?: () => void): {
+  readonly busy: boolean
+  readonly error: unknown
+  readonly done: string | undefined
+  readonly run: (call: () => Promise<unknown>, doneText: string) => void
+} {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<unknown>(undefined)
+  const [done, setDone] = useState<string | undefined>(undefined)
+  const alive = useRef(true)
+  useEffect(() => () => { alive.current = false }, [])
+  const run = useCallback((call: () => Promise<unknown>, doneText: string) => {
+    setBusy(true)
+    setError(undefined)
+    call().then(() => {
+      if (!alive.current) return
+      setBusy(false)
+      setDone(doneText)
+      onDone?.()
+    }, (failure: unknown) => {
+      if (!alive.current) return
+      setBusy(false)
+      setError(failure)
+    })
+  }, [onDone])
+  return { busy, error, done, run }
+}
+
+/** Copy a task id; says 已复制 for a moment. Quiet where the clipboard is not offered. */
+function CopyId({ id, t }: { readonly id: string; readonly t: Translate }): ReactNode {
+  const [copied, setCopied] = useState(false)
+  const clip = typeof navigator === 'undefined' ? undefined : navigator.clipboard
+  if (clip === undefined) return null
+  return (
+    <button
+      type="button" className="dah-btn" data-size="sm" data-kind="plain" title={id}
+      onClick={() => { void clip.writeText(id).then(() => { setCopied(true); window.setTimeout(() => { setCopied(false) }, 1500) }, () => undefined) }}
+    >
+      {copied ? t('act.copied') : t('act.copy')}
+    </button>
+  )
+}
+
+/** Send a finished task round again. */
+function RetryButton({ task, t, onDone, primary = false }: {
+  readonly task: Pick<TaskRow, 'task_id' | 'status'>
+  readonly t: Translate
+  readonly onDone?: () => void
+  readonly primary?: boolean
+}): ReactNode {
+  const action = useAction(onDone)
+  if (!retryable(task)) return null
+  if (action.done !== undefined) return <span className="dah-done">{action.done}</span>
+  return (
+    <>
+      <button
+        type="button" className="dah-btn" data-size="sm" data-tone={primary ? 'primary' : undefined} disabled={action.busy} title={t('act.retry.hint')}
+        onClick={() => { action.run(() => retryTask(task.task_id), t('act.retry.done')) }}
+      >
+        {action.busy ? t('act.retry.busy') : t('act.retry')}
+      </button>
+      {action.error !== undefined ? <span className="dah-error-text">{actionError(action.error, t)}</span> : null}
+    </>
+  )
 }
 
 /**
@@ -283,7 +377,7 @@ function Chips({ items, empty }: { readonly items: readonly string[]; readonly e
 
 function SectionError({ error, t }: { readonly error: unknown; readonly t: Translate }): ReactNode {
   if (error === undefined) return null
-  return <div className="dah-alert" role="alert">{t('error.section', { error: messageOf(error) })}</div>
+  return <div className="dah-alert" role="alert">{t('error.section', { error: shortError(error, t) })}</div>
 }
 
 /** Quiet, centred empty / loading state with a faded hub glyph (no grey box). */
@@ -657,11 +751,15 @@ function TaskItem({ task, on, detail, now, t, onToggle, onChanged }: {
  * empty lanes left out; 已结束 folds. A task that is not in the list (opened from
  * an agent's chip) shows its detail on top.
  */
-function EmbeddedTasks({ tasks, loaded, history, selected, detail, endedOpen, onEnded, now, t, onToggle, onChanged }: {
+function EmbeddedTasks({ tasks, loaded, history, query, selected, elsewhere, detail, endedOpen, onEnded, now, t, onToggle, onChanged }: {
   readonly tasks: readonly TaskRow[]
   readonly loaded: boolean
   readonly history: boolean
+  /** What the search box holds; tasks are already filtered by it. */
+  readonly query: string
   readonly selected: string | undefined
+  /** The selected task's detail already shows elsewhere (in 需要你处理). */
+  readonly elsewhere: boolean
   readonly detail: ReactNode
   readonly endedOpen: boolean
   readonly onEnded: () => void
@@ -671,8 +769,10 @@ function EmbeddedTasks({ tasks, loaded, history, selected, detail, endedOpen, on
   /** A task was put away or cancelled here: read the lists again. */
   readonly onChanged?: () => void
 }): ReactNode {
-  const lanes = useMemo(() => lanesOf(tasks), [tasks])
-  const orphan = selected !== undefined && !tasks.some(task => task.task_id === selected)
+  // What needs the user is listed on top (NeedSection), so it is left out of the lanes.
+  const rest = useMemo(() => (history ? tasks : tasks.filter(task => needOf(task) === undefined)), [tasks, history])
+  const lanes = useMemo(() => lanesOf(rest), [rest])
+  const orphan = selected !== undefined && !elsewhere && !rest.some(task => task.task_id === selected)
   const item = (task: TaskRow): ReactNode => (
     <TaskItem key={task.task_id} task={task} on={selected === task.task_id} detail={detail} now={now} t={t} onToggle={onToggle} onChanged={onChanged} />
   )
@@ -682,7 +782,7 @@ function EmbeddedTasks({ tasks, loaded, history, selected, detail, endedOpen, on
         {orphan ? detail : null}
         <p className="dah-note">{t('history.note')}</p>
         {tasks.length === 0
-          ? (loaded ? <Empty>{t('history.empty')}</Empty> : null)
+          ? (loaded ? <Empty>{query.trim() !== '' ? t('search.none', { q: query.trim() }) : t('history.empty')}</Empty> : null)
           : <ul className="dah-list">{tasks.map(item)}</ul>}
       </>
     )
@@ -690,8 +790,8 @@ function EmbeddedTasks({ tasks, loaded, history, selected, detail, endedOpen, on
   return (
     <>
       {orphan ? detail : null}
-      {tasks.length === 0 && loaded ? <Empty>{t('tasks.empty.all')}</Empty> : null}
-      {LANES.filter(lane => lanes[lane].length > 0).map((lane: Lane) => {
+      {tasks.length === 0 && loaded ? <Empty>{query.trim() !== '' ? t('search.none', { q: query.trim() }) : t('empty.tasks')}</Empty> : null}
+      {DESK_LANES.filter(lane => lanes[lane].length > 0).map((lane: Lane) => {
         const rows = lanes[lane]
         const folded = lane === 'ended' && !endedOpen
         return (
@@ -715,6 +815,181 @@ function EmbeddedTasks({ tasks, loaded, history, selected, detail, endedOpen, on
         )
       })}
     </>
+  )
+}
+
+/** Answer a worker's question right on its row: one box, one button. */
+function InlineAnswer({ task, t, onDone }: { readonly task: Pick<TaskRow, 'task_id'>; readonly t: Translate; readonly onDone?: () => void }): ReactNode {
+  const [text, setText] = useState('')
+  const action = useAction(onDone)
+  const send = (): void => {
+    const answer = text.trim()
+    if (answer === '' || action.busy) return
+    action.run(() => answerTask(task.task_id, answer), t('act.answer.done'))
+  }
+  if (action.done !== undefined) return <span className="dah-done">{action.done}</span>
+  return (
+    <div className="dah-inline-answer">
+      <textarea
+        className="dah-input" rows={2} maxLength={4000} value={text} placeholder={t('answer.placeholder')} disabled={action.busy}
+        aria-label={t('answer.title')}
+        onChange={(event) => { setText(event.target.value) }}
+        onKeyDown={(event) => { if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) send() }}
+      />
+      <div className="dah-row-actions">
+        <button type="button" className="dah-btn" data-size="sm" data-tone="primary" disabled={action.busy || text.trim() === ''} onClick={send}>
+          {action.busy ? t('answer.busy') : t('answer.send')}
+        </button>
+        {action.error !== undefined ? <span className="dah-error-text">{actionError(action.error, t)}</span> : null}
+      </div>
+    </div>
+  )
+}
+
+/** Put one task away from its row. */
+function AckInline({ task, t, onDone }: { readonly task: Pick<TaskRow, 'task_id'>; readonly t: Translate; readonly onDone?: () => void }): ReactNode {
+  const action = useAction(onDone)
+  if (action.done !== undefined) return <span className="dah-done">{action.done}</span>
+  return (
+    <>
+      <button type="button" className="dah-btn" data-size="sm" disabled={action.busy} title={t('detail.ack.hint')} onClick={() => { action.run(() => ackTask(task.task_id), t('act.ack.done')) }}>
+        {action.busy ? t('detail.ack.busy') : t('detail.ack')}
+      </button>
+      {action.error !== undefined ? <span className="dah-error-text">{actionError(action.error, t)}</span> : null}
+    </>
+  )
+}
+
+/**
+ * One task that needs the user, with what to do right on the row: a box to answer
+ * a question, or 重试 / 收起 for a failure. 详情 opens the full detail under it.
+ */
+function NeedItem({ task, on, detail, now, t, onToggle, onChanged }: {
+  readonly task: TaskRow
+  readonly on: boolean
+  readonly detail: ReactNode
+  readonly now: number
+  readonly t: Translate
+  readonly onToggle: (id: string) => void
+  readonly onChanged: () => void
+}): ReactNode {
+  const kind = needOf(task) ?? 'failed'
+  const holder = task.origin?.kind === 'local' ? task.origin.executor ?? task.assigned_to ?? task.agent : task.assigned_to ?? task.agent
+  const meta = [holder, originText(task, t), task.attempts > 1 ? t('embed.attempts', { n: task.attempts }) : undefined, relative(task.updated_at ?? task.created_at, t, now)].filter(present)
+  const note = kind === 'answer'
+    ? task.question?.text ?? task.result?.needs_input ?? task.message
+    : [task.result?.error?.code, task.result?.error?.message ?? task.result?.summary ?? task.message].filter(present).join(' · ')
+  const badge = kind === 'answer' ? t('need.answer') : task.status === 'dead' ? t('need.dead') : t('need.failed')
+  const canAnswer = kind === 'answer' && answerable(task)
+  return (
+    <li className="dah-item dah-need" data-on={on} data-need={kind}>
+      <div className="dah-item-row">
+        <div className="dah-item-top">
+          <span className="dah-item-title" title={`${task.title}\n${task.task_id}`}>{task.title}</span>
+          <span className="dah-badge" data-tone={kind === 'answer' ? 'pending' : 'failed'}>{badge}</span>
+        </div>
+        <span className="dah-item-meta" title={absolute(task.created_at)}>{meta.join(' · ')}</span>
+        {present(note) ? <span className="dah-need-note" data-tone={kind === 'failed' ? 'failed' : undefined}>{note}</span> : null}
+      </div>
+      {canAnswer ? <div className="dah-need-body"><InlineAnswer task={task} t={t} onDone={onChanged} /></div> : null}
+      <div className="dah-item-actions">
+        {kind === 'failed' ? <RetryButton task={task} t={t} onDone={onChanged} primary /> : null}
+        {kind === 'failed' ? <AckInline task={task} t={t} onDone={onChanged} /> : null}
+        {kind === 'answer' && !canAnswer && task.origin?.kind === 'local' ? <span className="dah-muted">{t('need.local')}</span> : null}
+        {kind === 'answer' ? <ClearWaiting task={task} t={t} onDone={onChanged} /> : null}
+        <span className="dah-spacer" />
+        <button type="button" className="dah-btn" data-size="sm" data-kind="plain" aria-expanded={on} onClick={() => { onToggle(task.task_id) }}>
+          {on ? t('act.details.hide') : t('act.details')}
+        </button>
+      </div>
+      {on ? detail : null}
+    </li>
+  )
+}
+
+/** Put every listed failure away, after one confirmation on the same spot. */
+function AckAll({ ids, t, onDone }: { readonly ids: readonly string[]; readonly t: Translate; readonly onDone: () => void }): ReactNode {
+  const [asking, setAsking] = useState(false)
+  const action = useAction(onDone)
+  if (ids.length < 2) return null
+  if (action.done !== undefined) return <span className="dah-done">{action.done}</span>
+  if (!asking) {
+    return (
+      <button type="button" className="dah-btn" data-size="sm" data-kind="plain" title={t('act.ack.all.hint', { n: ids.length })} onClick={() => { setAsking(true) }}>
+        {t('act.ack.all')}
+      </button>
+    )
+  }
+  return (
+    <span className="dah-confirm">
+      <span className="dah-muted">{t('act.ack.all.ask', { n: ids.length })}</span>
+      <button
+        type="button" className="dah-btn" data-size="sm" data-tone="primary" disabled={action.busy}
+        onClick={() => { action.run(async () => { for (const id of ids) await ackTask(id) }, t('act.ack.all.done', { n: ids.length })) }}
+      >
+        {action.busy ? t('detail.ack.busy') : t('act.ack.all')}
+      </button>
+      <button type="button" className="dah-btn" data-size="sm" data-kind="plain" disabled={action.busy} onClick={() => { setAsking(false) }}>{t('waiting.cancel.keep')}</button>
+      {action.error !== undefined ? <span className="dah-error-text">{actionError(action.error, t)}</span> : null}
+    </span>
+  )
+}
+
+/** The top of the desk: every task that waits on the user, or one quiet line saying none does. */
+function NeedSection({ tasks, loaded, selected, detail, now, t, onToggle, onChanged, anchor }: {
+  readonly tasks: readonly TaskRow[]
+  readonly loaded: boolean
+  readonly selected: string | undefined
+  readonly detail: ReactNode
+  readonly now: number
+  readonly t: Translate
+  readonly onToggle: (id: string) => void
+  readonly onChanged: () => void
+  readonly anchor: { current: HTMLElement | null }
+}): ReactNode {
+  if (!loaded) return null
+  if (tasks.length === 0) {
+    return (
+      <section className="dah-need-card" data-empty="true" ref={anchor} aria-label={t('need.title')}>
+        <span className="dah-ok-dot" aria-hidden="true" />
+        <span>{t('need.none')}</span>
+      </section>
+    )
+  }
+  const failed = tasks.filter(task => needOf(task) === 'failed').map(task => task.task_id)
+  return (
+    <section className="dah-need-card" ref={anchor} aria-label={t('need.title')}>
+      <div className="dah-need-head">
+        <span className="dah-need-title">{t('need.title')}</span>
+        <span className="dah-count" data-tone="pending">{String(tasks.length)}</span>
+        <span className="dah-spacer" />
+        <AckAll ids={failed} t={t} onDone={onChanged} />
+      </div>
+      <ul className="dah-list">
+        {tasks.map(task => (
+          <NeedItem key={task.task_id} task={task} on={selected === task.task_id} detail={detail} now={now} t={t} onToggle={onToggle} onChanged={onChanged} />
+        ))}
+      </ul>
+    </section>
+  )
+}
+
+/** The search box over the task list: words match title, id, agent, executor or profile. */
+function SearchBox({ value, onChange, found, t }: { readonly value: string; readonly onChange: (next: string) => void; readonly found: number | undefined; readonly t: Translate }): ReactNode {
+  return (
+    <div className="dah-search">
+      <svg className="dah-search-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+        <circle cx="7" cy="7" r="4.6" fill="none" stroke="currentColor" strokeWidth="1.6" />
+        <path d="M10.6 10.6 L14 14" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+      </svg>
+      <input
+        type="search" className="dah-search-input" value={value} placeholder={t('search.placeholder')} aria-label={t('search.placeholder')}
+        onChange={(event) => { onChange(event.target.value) }}
+        onKeyDown={(event) => { if (event.key === 'Escape') onChange('') }}
+      />
+      {value !== '' && found !== undefined ? <span className="dah-search-found">{t('search.found', { n: found })}</span> : null}
+      {value !== '' ? <button type="button" className="dah-search-clear" aria-label={t('search.clear')} onClick={() => { onChange('') }}>×</button> : null}
+    </div>
   )
 }
 
@@ -943,7 +1218,7 @@ function SessionView({ taskId, count, t }: { readonly taskId: string; readonly c
   const more = doc !== undefined && entries.length < total
   return (
     <div className="dah-session">
-      {error !== undefined ? <div className="dah-alert" role="alert">{t('error.section', { error: messageOf(error) })}</div> : null}
+      {error !== undefined ? <div className="dah-alert" role="alert">{t('error.section', { error: shortError(error, t) })}</div> : null}
       {entries.length === 0 && busy ? <div className="dah-muted">{t('detail.session.loading')}</div> : null}
       {doc !== undefined && entries.length === 0 && !busy ? <div className="dah-muted">{t('detail.session.none')}</div> : null}
       <ol className="dah-session-list">
@@ -992,7 +1267,7 @@ function AckButton({ task, t, onDone }: { readonly task: TaskDetail; readonly t:
       >
         {busy ? t('detail.ack.busy') : t('detail.ack')}
       </button>
-      {error !== undefined ? <span className="dah-error-text">{t('detail.ack.failed', { error: messageOf(error) })}</span> : null}
+      {error !== undefined ? <span className="dah-error-text">{t('detail.ack.failed', { error: shortError(error, t) })}</span> : null}
     </>
   )
 }
@@ -1032,7 +1307,7 @@ function ClearWaiting({ task, t, onDone }: { readonly task: Pick<TaskRow, 'task_
             {busy ? t('waiting.busy') : t(action === 'ack' ? 'waiting.ack' : 'waiting.cancel')}
           </button>
         )}
-      {error !== undefined ? <span className="dah-error-text">{t('waiting.failed', { error: messageOf(error) })}</span> : null}
+      {error !== undefined ? <span className="dah-error-text">{t('waiting.failed', { error: shortError(error, t) })}</span> : null}
     </>
   )
 }
@@ -1079,7 +1354,7 @@ function AnswerBox({ task, t, onDone }: { readonly task: TaskDetail; readonly t:
               <button type="button" className="dah-btn" data-size="sm" data-tone="primary" disabled={busy || text.trim() === ''} onClick={send}>
                 {busy ? t('answer.busy') : t('answer.send')}
               </button>
-              {error !== undefined ? <span className="dah-error-text">{t('answer.failed', { error: messageOf(error) })}</span> : null}
+              {error !== undefined ? <span className="dah-error-text">{t('answer.failed', { error: shortError(error, t) })}</span> : null}
             </div>
           </>
         )}
@@ -1260,6 +1535,9 @@ function TaskDetailView({ detail, t, now, onClose, onTask, onChanged }: {
   const takenOver = task !== undefined && task.origin?.kind !== 'local' && task.fallback_by !== undefined && task.fallback_by !== ''
   const reason = task === undefined || !takenOver ? undefined : fallbackReason(task.history)
   const failed = task !== undefined && (task.status === 'failed' || task.status === 'dead')
+  const [more, setMore] = useState(false)
+  const changed = (): void => { onChanged?.() }
+  const hasResult = result !== undefined && (present(result.summary) || result.error !== undefined || present(result.needs_input))
   return (
     <div className="dah-detail" role="region" aria-label={t('detail.title')}>
       <div className="dah-detail-head">
@@ -1268,56 +1546,49 @@ function TaskDetailView({ detail, t, now, onClose, onTask, onChanged }: {
           {task !== undefined ? <span className="dah-sub-line dah-id">{task.task_id}</span> : null}
         </h3>
         {task !== undefined ? <span className="dah-badge" data-pill="true" data-tone={task.status}>{statusLabel(task.status, t)}</span> : null}
-        {task !== undefined && laneOf(task) === 'waiting'
-          ? <ClearWaiting task={task} t={t} onDone={() => { onChanged?.() }} />
-          : failed && task !== undefined ? <AckButton task={task} t={t} onDone={() => { onChanged?.() }} /> : null}
         <button type="button" className="dah-btn" data-size="sm" data-icon="true" onClick={onClose} aria-label={t('detail.close')}>×</button>
       </div>
-      {detail.error !== undefined ? <div className="dah-alert" role="alert">{t('error.section', { error: messageOf(detail.error) })}</div> : null}
+      {task !== undefined
+        ? (
+          <div className="dah-detail-actions">
+            <RetryButton key={`retry-${task.task_id}-${task.status}`} task={task} t={t} onDone={changed} primary={failed} />
+            {laneOf(task) === 'waiting'
+              ? <ClearWaiting task={task} t={t} onDone={changed} />
+              : failed ? <AckButton task={task} t={t} onDone={changed} /> : null}
+            <span className="dah-spacer" />
+            <CopyId id={task.task_id} t={t} />
+          </div>
+        )
+        : null}
+      {detail.error !== undefined ? <div className="dah-alert" role="alert">{actionError(detail.error, t)}</div> : null}
       {task === undefined
         ? (detail.error === undefined ? <Empty>{t('detail.loading')}</Empty> : null)
         : (
           <>
-            <dl className="dah-meta">
-              {task.origin !== undefined && task.origin.kind !== 'controller'
-                ? <div><dt>{t('detail.meta.origin')}</dt><dd>{originText(task, t) ?? task.origin.kind}{present(task.origin.executor) ? <span className="dah-sub-line dah-id">{task.origin.executor}</span> : null}</dd></div>
-                : null}
-              {present(task.dsh_profile) ? <div><dt>{t('detail.meta.profile')}</dt><dd className="dah-id">{task.dsh_profile}</dd></div> : null}
-              {task.stage !== undefined ? <div><dt>{t('detail.meta.stage')}</dt><dd>{t(`stage.${task.stage}`)}</dd></div> : null}
-              {takenOver
-                ? <div><dt>{t('detail.meta.fallback')}</dt><dd>{`${t(FALLBACK_KEY[reason ?? 'other'])} · ${task.fallback_by}`}</dd></div>
-                : null}
-              <div><dt>{t('detail.meta.target')}</dt><dd className="dah-id">{task.agent}</dd></div>
-              <div><dt>{t('detail.meta.assigned')}</dt><dd className="dah-id">{task.assigned_to ?? t('value.none')}</dd></div>
-              {task.preferred_agent !== undefined
-                ? <div><dt>{t('detail.meta.preferred')}</dt><dd className="dah-id">{task.sticky_key !== undefined ? `${task.preferred_agent} · ${task.sticky_key}` : task.preferred_agent}</dd></div>
-                : null}
-              <div><dt>{t('detail.meta.type')}</dt><dd>{task.type}</dd></div>
-              <div><dt>{t('detail.meta.priority')}</dt><dd>{t(`priority.${task.priority}`)}</dd></div>
-              <div><dt>{t('detail.meta.attempts')}</dt><dd className="dah-num">{String(task.attempts)}</dd></div>
-              <div><dt>{t('detail.meta.progress')}</dt><dd className="dah-num">{percent(task.progress) ?? t('value.none')}</dd></div>
-              <div><dt>{t('detail.meta.lease')}</dt><dd title={absolute(task.lease_until)}>{until(task.lease_until, t, now)}</dd></div>
-              <div><dt>{t('detail.meta.created')}</dt><dd title={absolute(task.created_at)}>{relative(task.created_at, t, now)}</dd></div>
-              <div>
-                <dt>{t('detail.meta.deps')}</dt>
-                <dd>
-                  {task.depends_on.length === 0
-                    ? t('value.none')
-                    : (
-                      <span className="dah-chips">
-                        {task.depends_on.map(id => (
-                          <button key={id} type="button" className="dah-chip dah-id" onClick={() => { onTask(id) }}>{id}</button>
-                        ))}
-                      </span>
-                    )}
-                </dd>
-              </div>
-              <div><dt>{t('detail.meta.context')}</dt><dd><Chips items={task.context_keys} empty={t('value.none')} /></dd></div>
-            </dl>
+            {answerable(task) ? <AnswerBox key={`${task.task_id}#${String(task.answers_count ?? 0)}`} task={task} t={t} onDone={changed} /> : null}
 
-            {answerable(task) ? <AnswerBox key={`${task.task_id}#${String(task.answers_count ?? 0)}`} task={task} t={t} onDone={() => { onChanged?.() }} /> : null}
-
-            <LifecycleView taskId={task.task_id} tick={detail.at} t={t} now={now} />
+            {hasResult && result !== undefined
+              ? (
+                <div className="dah-block">
+                  <h4 className="dah-block-title">{t('detail.result')}</h4>
+                  <div className="dah-result">
+                    <div><span className="dah-badge" data-tone={result.status === 'completed' ? 'completed' : result.status === 'partial' ? 'waiting' : 'failed'}>{result.status}</span></div>
+                    {result.error !== undefined
+                      ? (
+                        <div className="dah-error-text">
+                          {`${t('detail.error')}: ${result.error.code ?? ''}${result.error.message !== undefined && result.error.message !== '' ? ` — ${result.error.message}` : ''}`}
+                          {result.error.retryable ? ` (${t('detail.retryable')})` : ''}
+                        </div>
+                      )
+                      : null}
+                    {result.summary !== undefined && result.summary !== '' ? <pre className="dah-pre">{result.summary}</pre> : null}
+                    {result.needs_input !== undefined && result.needs_input !== ''
+                      ? <div className="dah-text"><b>{t('detail.needs')}: </b>{result.needs_input}</div>
+                      : null}
+                  </div>
+                </div>
+              )
+              : null}
 
             {task.message !== undefined && task.message !== ''
               ? (
@@ -1328,63 +1599,40 @@ function TaskDetailView({ detail, t, now, onClose, onTask, onChanged }: {
               )
               : null}
 
-            {task.instruction !== undefined && task.instruction !== ''
-              ? (
+            <dl className="dah-meta">
+              <div>
+                <dt>{t('detail.meta.agent')}</dt>
+                <dd className="dah-id">{task.assigned_to !== undefined && task.assigned_to !== task.agent ? `${task.agent} → ${task.assigned_to}` : task.agent}</dd>
+              </div>
+              {task.origin !== undefined && task.origin.kind !== 'controller'
+                ? <div><dt>{t('detail.meta.origin')}</dt><dd>{originText(task, t) ?? task.origin.kind}{present(task.origin.executor) ? <span className="dah-sub-line dah-id">{task.origin.executor}</span> : null}</dd></div>
+                : null}
+              {task.stage !== undefined ? <div><dt>{t('detail.meta.stage')}</dt><dd>{t(`stage.${task.stage}`)}</dd></div> : null}
+              {takenOver
+                ? <div><dt>{t('detail.meta.fallback')}</dt><dd>{`${t(FALLBACK_KEY[reason ?? 'other'])} · ${task.fallback_by}`}</dd></div>
+                : null}
+              <div><dt>{t('detail.meta.created')}</dt><dd title={absolute(task.created_at)}>{relative(task.created_at, t, now)}</dd></div>
+              {task.attempts > 1 ? <div><dt>{t('detail.meta.attempts')}</dt><dd className="dah-num">{String(task.attempts)}</dd></div> : null}
+            </dl>
+
+            {(result?.outputs ?? []).length === 0
+              ? null
+              : (
                 <div className="dah-block">
-                  <h4 className="dah-block-title">{t('detail.instruction')}</h4>
-                  <pre className="dah-pre">{task.instruction}</pre>
+                  <h4 className="dah-block-title">{t('detail.outputs')}</h4>
+                  <ul className="dah-files">
+                    {(result?.outputs ?? []).map(file => (
+                      <li key={file.name}>
+                        <span className="dah-id">{file.name}</span>
+                        <span className="dah-muted">{bytes(file.bytes)}</span>
+                        {file.type !== undefined && file.type !== '' ? <span className="dah-chip">{file.type}</span> : null}
+                        {file.description !== undefined && file.description !== '' ? <span className="dah-muted">{file.description}</span> : null}
+                      </li>
+                    ))}
+                  </ul>
+                  <p className="dah-note">{t('detail.outputs.note')}</p>
                 </div>
-              )
-              : null}
-
-            <div className="dah-block">
-              <h4 className="dah-block-title">{t('detail.inputs')}</h4>
-              <Chips items={task.inputs} empty={t('value.none')} />
-            </div>
-
-            <div className="dah-block">
-              <h4 className="dah-block-title">{t('detail.result')}</h4>
-              {result === undefined
-                ? <div className="dah-muted">{t('detail.result.none')}</div>
-                : (
-                  <div className="dah-result">
-                    <div><span className="dah-badge" data-tone={result.status === 'completed' ? 'completed' : result.status === 'partial' ? 'waiting' : 'failed'}>{result.status}</span></div>
-                    {result.summary !== undefined && result.summary !== '' ? <pre className="dah-pre">{result.summary}</pre> : null}
-                    {result.error !== undefined
-                      ? (
-                        <div className="dah-error-text">
-                          {`${t('detail.error')}: ${result.error.code ?? ''}${result.error.message !== undefined && result.error.message !== '' ? ` — ${result.error.message}` : ''}`}
-                          {result.error.retryable ? ` (${t('detail.retryable')})` : ''}
-                        </div>
-                      )
-                      : null}
-                    {result.needs_input !== undefined && result.needs_input !== ''
-                      ? <div className="dah-text"><b>{t('detail.needs')}: </b>{result.needs_input}</div>
-                      : null}
-                  </div>
-                )}
-            </div>
-
-            <div className="dah-block">
-              <h4 className="dah-block-title">{t('detail.outputs')}</h4>
-              {(result?.outputs ?? []).length === 0
-                ? <div className="dah-muted">{t('detail.outputs.none')}</div>
-                : (
-                  <>
-                    <ul className="dah-files">
-                      {(result?.outputs ?? []).map(file => (
-                        <li key={file.name}>
-                          <span className="dah-id">{file.name}</span>
-                          <span className="dah-muted">{bytes(file.bytes)}</span>
-                          {file.type !== undefined && file.type !== '' ? <span className="dah-chip">{file.type}</span> : null}
-                          {file.description !== undefined && file.description !== '' ? <span className="dah-muted">{file.description}</span> : null}
-                        </li>
-                      ))}
-                    </ul>
-                    <p className="dah-note">{t('detail.outputs.note')}</p>
-                  </>
-                )}
-            </div>
+              )}
 
             <div className="dah-block">
               <h4 className="dah-block-title">{t('detail.timeline')}</h4>
@@ -1410,10 +1658,67 @@ function TaskDetailView({ detail, t, now, onClose, onTask, onChanged }: {
                 )}
             </div>
 
-            <div className="dah-block">
-              <h4 className="dah-block-title">{t('detail.session')}</h4>
-              <SessionView taskId={task.task_id} count={task.session_entries ?? 0} t={t} />
-            </div>
+            <button type="button" className="dah-more" aria-expanded={more} onClick={() => { setMore(!more) }}>
+              <Caret />
+              {more ? t('detail.less') : t('detail.more')}
+            </button>
+            {more
+              ? (
+                <>
+                  <dl className="dah-meta">
+                    {present(task.dsh_profile) ? <div><dt>{t('detail.meta.profile')}</dt><dd className="dah-id">{task.dsh_profile}</dd></div> : null}
+                    <div><dt>{t('detail.meta.target')}</dt><dd className="dah-id">{task.agent}</dd></div>
+                    <div><dt>{t('detail.meta.assigned')}</dt><dd className="dah-id">{task.assigned_to ?? t('value.none')}</dd></div>
+                    {task.preferred_agent !== undefined
+                      ? <div><dt>{t('detail.meta.preferred')}</dt><dd className="dah-id">{task.sticky_key !== undefined ? `${task.preferred_agent} · ${task.sticky_key}` : task.preferred_agent}</dd></div>
+                      : null}
+                    <div><dt>{t('detail.meta.type')}</dt><dd>{task.type}</dd></div>
+                    <div><dt>{t('detail.meta.priority')}</dt><dd>{t(`priority.${task.priority}`)}</dd></div>
+                    <div><dt>{t('detail.meta.attempts')}</dt><dd className="dah-num">{String(task.attempts)}</dd></div>
+                    <div><dt>{t('detail.meta.progress')}</dt><dd className="dah-num">{percent(task.progress) ?? t('value.none')}</dd></div>
+                    <div><dt>{t('detail.meta.lease')}</dt><dd title={absolute(task.lease_until)}>{until(task.lease_until, t, now)}</dd></div>
+                    <div>
+                      <dt>{t('detail.meta.deps')}</dt>
+                      <dd>
+                        {task.depends_on.length === 0
+                          ? t('value.none')
+                          : (
+                            <span className="dah-chips">
+                              {task.depends_on.map(id => (
+                                <button key={id} type="button" className="dah-chip dah-id" onClick={() => { onTask(id) }}>{id}</button>
+                              ))}
+                            </span>
+                          )}
+                      </dd>
+                    </div>
+                    <div><dt>{t('detail.meta.context')}</dt><dd><Chips items={task.context_keys} empty={t('value.none')} /></dd></div>
+                  </dl>
+
+                  {task.instruction !== undefined && task.instruction !== ''
+                    ? (
+                      <div className="dah-block">
+                        <h4 className="dah-block-title">{t('detail.instruction')}</h4>
+                        <pre className="dah-pre">{task.instruction}</pre>
+                      </div>
+                    )
+                    : null}
+
+                  <div className="dah-block">
+                    <h4 className="dah-block-title">{t('detail.inputs')}</h4>
+                    <Chips items={task.inputs} empty={t('value.none')} />
+                  </div>
+
+                  {hasResult ? null : <div className="dah-block"><h4 className="dah-block-title">{t('detail.result')}</h4><div className="dah-muted">{t('detail.result.none')}</div></div>}
+
+                  <LifecycleView taskId={task.task_id} tick={detail.at} t={t} now={now} />
+
+                  <div className="dah-block">
+                    <h4 className="dah-block-title">{t('detail.session')}</h4>
+                    <SessionView taskId={task.task_id} count={task.session_entries ?? 0} t={t} />
+                  </div>
+                </>
+              )
+              : null}
           </>
         )}
     </div>
@@ -1439,6 +1744,8 @@ export function AgentHubPage({ t, embedded = false, onOverview }: AgentHubPagePr
   const [requestStatus, setRequestStatus] = useState<string>('pending')
   const [auto, setAuto] = useState(true)
   const [selected, setSelected] = useState<string | undefined>(undefined)
+  const [query, setQuery] = useState('')
+  const needRef = useRef<HTMLElement | null>(null)
   const rootRef = useRef<HTMLDivElement | null>(null)
   const shown = useShown(rootRef, embedded)
   const { board, load } = useBoard(filter, requestStatus, auto, shown, onOverview)
@@ -1462,15 +1769,16 @@ export function AgentHubPage({ t, embedded = false, onOverview }: AgentHubPagePr
   const online = listCounts.counts.online
   const otherStates = countsText(statCounts.counts, t, status => status !== 'online' && statCounts.counts[status] > 0)
   const pendingRequests = overview?.pending_requests ?? 0
-  const tasks: readonly TaskRow[] = board.tasks.data?.tasks ?? []
+  const allTasks: readonly TaskRow[] = board.tasks.data?.tasks ?? []
+  const tasks: readonly TaskRow[] = useMemo(() => (query.trim() === '' ? allTasks : allTasks.filter(task => matchesQuery(task, query))), [allTasks, query])
 
   const agentOptions = useMemo(() => {
     const set = new Set<string>()
     for (const agent of agents) set.add(agent.agent_id)
-    for (const task of tasks) if (task.agent.startsWith('pool:')) set.add(task.agent)
+    for (const task of allTasks) if (task.agent.startsWith('pool:')) set.add(task.agent)
     if (filter.agent !== '') set.add(filter.agent)
     return [...set].sort()
-  }, [agents, tasks, filter.agent])
+  }, [agents, allTasks, filter.agent])
 
   const openTask = useCallback((id: string) => {
     setSelected(id)
@@ -1572,36 +1880,49 @@ export function AgentHubPage({ t, embedded = false, onOverview }: AgentHubPagePr
       setFolds(previous => ({ ...previous, [part]: next }))
     }
     const inHistory = filter.history === 'only'
-    const openCount = tasks.filter(task => task.status !== 'completed' && task.status !== 'failed' && task.status !== 'cancelled' && task.status !== 'dead').length
+    // Counts come from the whole list, not the searched one: the cells say how things stand.
+    const need = inHistory ? [] : needsYou(allTasks)
+    const needShown = inHistory ? [] : needsYou(tasks)
+    const moving = allTasks.filter(task => { const lane = laneOf(task); return lane === 'running' || lane === 'claimed' }).length
+    const queued = allTasks.filter(task => laneOf(task) === 'queued').length
     const fallback = inHistory ? [] : fallbackTasks(tasks)
     const requestCount = board.requests.data === undefined ? '' : String(board.requests.data.requests.length)
+    const loadedTasks = board.tasks.data !== undefined
+    const refresh = (): void => { load(true) }
     const detailNode = selected === undefined
       ? null
       : (
         <div ref={detailRef} className="dah-item-detail">
-          <TaskDetailView detail={detail} t={t} now={now} onClose={() => { setSelected(undefined) }} onTask={openTask} onChanged={() => { load(true) }} />
+          <TaskDetailView detail={detail} t={t} now={now} onClose={() => { setSelected(undefined) }} onTask={openTask} onChanged={refresh} />
         </div>
       )
+    const value = (n: number): string => (!loadedTasks || inHistory ? t('value.none') : String(n))
     const summary = (
-      <div className="dah-summary">
-        <div className="dah-stat" title={t('desk.active.hint')}>
-          <span className="dah-stat-label">{t('desk.active')}</span>
-          <span className="dah-stat-value">{board.tasks.data === undefined || inHistory ? t('value.none') : String(openCount)}</span>
+      <div className="dah-summary" data-cells="4">
+        <button
+          type="button" className="dah-stat" data-tone={need.length > 0 ? 'pending' : undefined} title={t('stat.need.hint')}
+          onClick={() => { if (inHistory) setFilter(previous => ({ ...previous, history: 'hide' })); needRef.current?.scrollIntoView?.({ block: 'start', behavior: 'smooth' }) }}
+        >
+          <span className="dah-stat-label"><span className="dah-dot" aria-hidden="true" />{t('stat.need')}</span>
+          <span className="dah-stat-value">{value(need.length)}</span>
+        </button>
+        <div className="dah-stat" data-tone={moving > 0 ? 'running' : undefined} title={t('stat.moving.hint')}>
+          <span className="dah-stat-label"><span className="dah-dot" aria-hidden="true" />{t('stat.moving')}</span>
+          <span className="dah-stat-value">{value(moving)}</span>
+        </div>
+        <div className="dah-stat" title={t('stat.queued.hint')}>
+          <span className="dah-stat-label">{t('stat.queued')}</span>
+          <span className="dah-stat-value">{value(queued)}</span>
         </div>
         <div
           className="dah-stat" data-tone={statCounts.counts.online > 0 ? 'online' : 'offline'}
-          title={t('stat.online.counts', { list: countsText(statCounts.counts, t, () => true) })}
+          title={[t('stat.online.counts', { list: countsText(statCounts.counts, t, () => true) }), pendingRequests > 0 ? `${t('stat.requests')} ${String(pendingRequests)}` : ''].filter(present).join('\n')}
         >
           <span className="dah-stat-label"><span className="dah-dot" aria-hidden="true" />{t('stat.online')}</span>
           <span className="dah-stat-value">
             {String(statCounts.counts.online)}
             <span className="dah-stat-of">{`/${String(statCounts.total - (overview?.dormant_agents ?? 0))}`}</span>
           </span>
-          <span className="dah-stat-note">{otherStates === '' ? t('stat.online.of', { n: statCounts.total }) : otherStates}</span>
-        </div>
-        <div className="dah-stat" data-tone={pendingRequests > 0 ? 'pending' : undefined}>
-          <span className="dah-stat-label"><span className="dah-dot" aria-hidden="true" />{t('stat.requests')}</span>
-          <span className="dah-stat-value">{overview === undefined ? t('value.none') : String(pendingRequests)}</span>
         </div>
       </div>
     )
@@ -1609,30 +1930,32 @@ export function AgentHubPage({ t, embedded = false, onOverview }: AgentHubPagePr
       <span className="dah-tools">
         <select
           className="dah-select" value={filter.agent} aria-label={t('tasks.col.agent')}
-          onChange={(event) => { const value = event.target.value; setFilter(previous => ({ ...previous, agent: value })) }}
+          onChange={(event) => { const next = event.target.value; setFilter(previous => ({ ...previous, agent: next })) }}
         >
           <option value="">{t('tasks.filter.agent')}</option>
           {agentOptions.map(id => <option key={id} value={id}>{id}</option>)}
         </select>
         <button
-          type="button" className="dah-btn" data-size="sm" aria-pressed={inHistory}
+          type="button" className="dah-btn" data-size="sm" data-kind="plain" aria-pressed={inHistory}
           onClick={() => { setSelected(undefined); setFilter(previous => ({ ...previous, history: previous.history === 'only' ? 'hide' : 'only' })) }}
         >
           {inHistory ? t('history.back') : t('history.show')}
         </button>
       </span>
     )
+    const selectedInNeed = selected !== undefined && needShown.some(task => task.task_id === selected)
     return (
       <div className="dah-page" data-embedded="true" ref={rootRef}>
         <div className="dah-inner">
           <div className="dah-toolbar">
-            <span className="dah-updated">{board.loadedAt === undefined ? '' : t('updated', { time: clock(board.loadedAt) })}</span>
+            <span className="dah-updated" data-live={auto}>{board.loadedAt === undefined ? '' : t('updated', { time: clock(board.loadedAt) })}</span>
             <span className="dah-spacer" />
-            <label className="dah-check" title={t('embed.auto.hint', { n: REFRESH_MS / 1000 })}>
-              <input type="checkbox" checked={auto} onChange={(event) => { setAuto(event.target.checked) }} />
+            <label className="dah-switch" title={t('embed.auto.hint', { n: REFRESH_MS / 1000 })}>
+              <input type="checkbox" role="switch" checked={auto} onChange={(event) => { setAuto(event.target.checked) }} />
+              <span className="dah-switch-track" aria-hidden="true" />
               {t('embed.auto')}
             </label>
-            <button type="button" className="dah-btn" data-size="sm" disabled={board.refreshing} onClick={() => { load(true) }}>
+            <button type="button" className="dah-btn" data-size="sm" data-kind="plain" disabled={board.refreshing} onClick={refresh}>
               {board.refreshing ? t('refreshing') : t('refresh')}
             </button>
           </div>
@@ -1642,16 +1965,25 @@ export function AgentHubPage({ t, embedded = false, onOverview }: AgentHubPagePr
               <>
                 {staleAlert}
                 {summary}
+                {inHistory
+                  ? null
+                  : (
+                    <NeedSection
+                      tasks={needShown} loaded={loadedTasks} selected={selected} detail={detailNode} now={now} t={t}
+                      onToggle={toggleTask} onChanged={refresh} anchor={needRef}
+                    />
+                  )}
                 <EmbeddedFold
                   part="tasks" title={inHistory ? t('history.show') : t('tasks.title')}
-                  count={board.tasks.data === undefined ? '' : String(tasks.length)}
+                  count={loadedTasks ? String(inHistory ? tasks.length : tasks.length - needShown.length) : ''}
                   open={isOpen('tasks')} onToggle={() => { flip('tasks') }} tools={taskTools}
                 >
+                  <SearchBox value={query} onChange={setQuery} found={loadedTasks ? tasks.length : undefined} t={t} />
                   <SectionError error={board.tasks.error} t={t} />
                   <EmbeddedTasks
-                    tasks={tasks} loaded={board.tasks.data !== undefined} history={inHistory}
-                    selected={selected} detail={detailNode} endedOpen={isOpen('ended')} onEnded={() => { flip('ended') }}
-                    now={now} t={t} onToggle={toggleTask} onChanged={() => { load(true) }}
+                    tasks={tasks} loaded={loadedTasks} history={inHistory} query={query}
+                    selected={selected} elsewhere={selectedInNeed} detail={detailNode} endedOpen={isOpen('ended') || query.trim() !== ''} onEnded={() => { flip('ended') }}
+                    now={now} t={t} onToggle={toggleTask} onChanged={refresh}
                   />
                 </EmbeddedFold>
                 <EmbeddedFold
@@ -1660,7 +1992,7 @@ export function AgentHubPage({ t, embedded = false, onOverview }: AgentHubPagePr
                   open={isOpen('agents')} onToggle={() => { flip('agents') }}
                 >
                   <SectionError error={board.agents.error} t={t} />
-                  <EmbeddedAgents agents={agents} tasks={tasks} loaded={board.agents.data !== undefined} now={now} t={t} onTask={openTask} />
+                  <EmbeddedAgents agents={agents} tasks={allTasks} loaded={board.agents.data !== undefined} now={now} t={t} onTask={openTask} />
                 </EmbeddedFold>
                 {fallback.length > 0
                   ? (
@@ -1676,7 +2008,7 @@ export function AgentHubPage({ t, embedded = false, onOverview }: AgentHubPagePr
                       open={isOpen('requests')} onToggle={() => { flip('requests') }}
                       tools={(
                         <select className="dah-select" value={requestStatus} onChange={(event) => { setRequestStatus(event.target.value) }} aria-label={t('requests.col.status')}>
-                          {REQUEST_FILTERS.map(value => <option key={value} value={value}>{t(`req.${value}`)}</option>)}
+                          {REQUEST_FILTERS.map(item => <option key={item} value={item}>{t(`req.${item}`)}</option>)}
                         </select>
                       )}
                     >
@@ -1742,6 +2074,18 @@ export function AgentHubPage({ t, embedded = false, onOverview }: AgentHubPagePr
           ? <div className="dah-alert" data-kind="warn">{t('approve.hint', { n: pendingRequests })}</div>
           : null}
 
+        {filter.history === 'only'
+          ? null
+          : (
+            <NeedSection
+              tasks={needsYou(tasks)} loaded={board.tasks.data !== undefined} selected={selected} now={now} t={t}
+              detail={selected !== undefined && needsYou(tasks).some(task => task.task_id === selected)
+                ? <div ref={detailRef}><TaskDetailView detail={detail} t={t} now={now} onClose={() => { setSelected(undefined) }} onTask={openTask} onChanged={() => { load(true) }} /></div>
+                : null}
+              onToggle={toggleTask} onChanged={() => { load(true) }} anchor={needRef}
+            />
+          )}
+
         <AgentsSection agents={agents} section={board.agents} now={now} t={t} onTask={openTask} />
 
         <RequestsSection section={board.requests} status={requestStatus} onStatus={setRequestStatus} now={now} t={t} />
@@ -1753,10 +2097,11 @@ export function AgentHubPage({ t, embedded = false, onOverview }: AgentHubPagePr
             <span className="dah-spacer" />
             {taskFilters}
           </div>
+          <SearchBox value={query} onChange={setQuery} found={board.tasks.data === undefined ? undefined : tasks.length} t={t} />
           <SectionError error={board.tasks.error} t={t} />
           {tasks.length === 0
             ? (board.tasks.data !== undefined
-              ? <Empty>{filter.status === 'all' && filter.agent === '' ? t('tasks.empty.all') : t('tasks.empty')}</Empty>
+              ? <Empty>{query.trim() !== '' ? t('search.none', { q: query.trim() }) : filter.status === 'all' && filter.agent === '' ? t('tasks.empty.all') : t('tasks.empty')}</Empty>
               : null)
             : (
               <div className="dah-table-wrap">
@@ -1820,7 +2165,7 @@ export function AgentHubPage({ t, embedded = false, onOverview }: AgentHubPagePr
                 </table>
               </div>
             )}
-          {selected !== undefined
+          {selected !== undefined && (filter.history === 'only' || !needsYou(tasks).some(task => task.task_id === selected))
             ? (
               <div ref={detailRef}>
                 <TaskDetailView detail={detail} t={t} now={now} onClose={() => { setSelected(undefined) }} onTask={openTask} onChanged={() => { load(true) }} />

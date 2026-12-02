@@ -58,6 +58,27 @@ function isFinished(task) {
 function clearActionOf(task) {
   return isFinished(task) ? "ack" : "cancel";
 }
+function needOf(task) {
+  if (laneOf(task) === "waiting") return "answer";
+  const handled = task.acknowledged === true || task.in_history === true;
+  if (!handled && (task.status === "failed" || task.status === "dead")) return "failed";
+  return void 0;
+}
+function needsYou(tasks) {
+  const at = (task) => task.updated_at ?? task.finished_at ?? task.created_at;
+  const rank = (task) => needOf(task) === "answer" ? 0 : 1;
+  return tasks.filter((task) => needOf(task) !== void 0).sort((a, b) => rank(a) - rank(b) || at(b).localeCompare(at(a)));
+}
+var DESK_LANES = ["running", "claimed", "queued", "ended"];
+function matchesQuery(task, query) {
+  const words = query.trim().toLowerCase().split(/\s+/).filter((word) => word !== "");
+  if (words.length === 0) return true;
+  const hay = [task.title, task.task_id, task.agent, task.assigned_to, task.dsh_profile, task.origin?.executor, task.message].filter((part) => typeof part === "string" && part !== "").join(" ").toLowerCase();
+  return words.every((word) => hay.includes(word));
+}
+function retryable(task) {
+  return task.status === "failed" || task.status === "dead" || task.status === "cancelled";
+}
 function lanesOf(tasks) {
   const out = { queued: [], claimed: [], running: [], waiting: [], ended: [] };
   for (const task of tasks) out[laneOf(task)].push(task);
@@ -363,6 +384,14 @@ async function cancelTask(taskId) {
   });
   return body.task;
 }
+async function retryTask(taskId) {
+  const body = await send(`${ADMIN_BASE}/retry`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ task_id: taskId })
+  });
+  return body.task;
+}
 async function ackTask(taskId) {
   const body = await send(`${ADMIN_BASE}/ack`, {
     method: "POST",
@@ -400,9 +429,94 @@ function messageOf(error) {
 }
 function failureText(error, t) {
   const status = error instanceof SourceError ? error.status : void 0;
+  const code = error instanceof SourceError ? error.code : void 0;
   if (status === 401) return t("error.login");
   if (status === 403) return t("error.forbidden");
+  if (code === "hub-unreachable") return t("error.hub.unreachable");
+  if (code === "hub-not-configured" || code === "hub-token-missing" || code === "hub-ca-unreadable") return t("error.hub.config");
+  if (code === "hub-unauthorized" || code === "hub-token-mismatch") return t("error.hub.token");
+  if (code !== void 0 && code.startsWith("hub-")) return t("error.hub.other", { code });
   return `${t("error.unavailable")} (${messageOf(error)})`;
+}
+function hubFailure(error) {
+  return error instanceof SourceError && (error.status === 401 || error.status === 403 || error.code !== void 0 && error.code.startsWith("hub-"));
+}
+function shortError(error, t) {
+  return hubFailure(error) ? failureText(error, t) : messageOf(error);
+}
+function actionError(error, t) {
+  return hubFailure(error) ? failureText(error, t) : t("act.failed", { error: messageOf(error) });
+}
+function useAction(onDone) {
+  const [busy, setBusy] = (0, import_react.useState)(false);
+  const [error, setError] = (0, import_react.useState)(void 0);
+  const [done, setDone] = (0, import_react.useState)(void 0);
+  const alive = (0, import_react.useRef)(true);
+  (0, import_react.useEffect)(() => () => {
+    alive.current = false;
+  }, []);
+  const run = (0, import_react.useCallback)((call, doneText) => {
+    setBusy(true);
+    setError(void 0);
+    call().then(() => {
+      if (!alive.current) return;
+      setBusy(false);
+      setDone(doneText);
+      onDone?.();
+    }, (failure) => {
+      if (!alive.current) return;
+      setBusy(false);
+      setError(failure);
+    });
+  }, [onDone]);
+  return { busy, error, done, run };
+}
+function CopyId({ id, t }) {
+  const [copied, setCopied] = (0, import_react.useState)(false);
+  const clip = typeof navigator === "undefined" ? void 0 : navigator.clipboard;
+  if (clip === void 0) return null;
+  return /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(
+    "button",
+    {
+      type: "button",
+      className: "dah-btn",
+      "data-size": "sm",
+      "data-kind": "plain",
+      title: id,
+      onClick: () => {
+        void clip.writeText(id).then(() => {
+          setCopied(true);
+          window.setTimeout(() => {
+            setCopied(false);
+          }, 1500);
+        }, () => void 0);
+      },
+      children: copied ? t("act.copied") : t("act.copy")
+    }
+  );
+}
+function RetryButton({ task, t, onDone, primary = false }) {
+  const action = useAction(onDone);
+  if (!retryable(task)) return null;
+  if (action.done !== void 0) return /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-done", children: action.done });
+  return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(import_jsx_runtime2.Fragment, { children: [
+    /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(
+      "button",
+      {
+        type: "button",
+        className: "dah-btn",
+        "data-size": "sm",
+        "data-tone": primary ? "primary" : void 0,
+        disabled: action.busy,
+        title: t("act.retry.hint"),
+        onClick: () => {
+          action.run(() => retryTask(task.task_id), t("act.retry.done"));
+        },
+        children: action.busy ? t("act.retry.busy") : t("act.retry")
+      }
+    ),
+    action.error !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-error-text", children: actionError(action.error, t) }) : null
+  ] });
 }
 function useBoard(filter, requestStatus, auto, active = true, onOverview) {
   const [board, setBoard] = (0, import_react.useState)(EMPTY);
@@ -539,7 +653,7 @@ function Chips({ items, empty }) {
 }
 function SectionError({ error, t }) {
   if (error === void 0) return null;
-  return /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { className: "dah-alert", role: "alert", children: t("error.section", { error: messageOf(error) }) });
+  return /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { className: "dah-alert", role: "alert", children: t("error.section", { error: shortError(error, t) }) });
 }
 function Empty({ children, page = false }) {
   return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-empty", "data-size": page ? "page" : void 0, children: [
@@ -789,21 +903,22 @@ ${task.task_id}`, children: task.title }),
     on ? detail : null
   ] });
 }
-function EmbeddedTasks({ tasks, loaded, history, selected, detail, endedOpen, onEnded, now, t, onToggle, onChanged }) {
-  const lanes = (0, import_react.useMemo)(() => lanesOf(tasks), [tasks]);
-  const orphan = selected !== void 0 && !tasks.some((task) => task.task_id === selected);
+function EmbeddedTasks({ tasks, loaded, history, query, selected, elsewhere, detail, endedOpen, onEnded, now, t, onToggle, onChanged }) {
+  const rest = (0, import_react.useMemo)(() => history ? tasks : tasks.filter((task) => needOf(task) === void 0), [tasks, history]);
+  const lanes = (0, import_react.useMemo)(() => lanesOf(rest), [rest]);
+  const orphan = selected !== void 0 && !elsewhere && !rest.some((task) => task.task_id === selected);
   const item = (task) => /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(TaskItem, { task, on: selected === task.task_id, detail, now, t, onToggle, onChanged }, task.task_id);
   if (history) {
     return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(import_jsx_runtime2.Fragment, { children: [
       orphan ? detail : null,
       /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("p", { className: "dah-note", children: t("history.note") }),
-      tasks.length === 0 ? loaded ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(Empty, { children: t("history.empty") }) : null : /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("ul", { className: "dah-list", children: tasks.map(item) })
+      tasks.length === 0 ? loaded ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(Empty, { children: query.trim() !== "" ? t("search.none", { q: query.trim() }) : t("history.empty") }) : null : /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("ul", { className: "dah-list", children: tasks.map(item) })
     ] });
   }
   return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(import_jsx_runtime2.Fragment, { children: [
     orphan ? detail : null,
-    tasks.length === 0 && loaded ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(Empty, { children: t("tasks.empty.all") }) : null,
-    LANES.filter((lane) => lanes[lane].length > 0).map((lane) => {
+    tasks.length === 0 && loaded ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(Empty, { children: query.trim() !== "" ? t("search.none", { q: query.trim() }) : t("empty.tasks") }) : null,
+    DESK_LANES.filter((lane) => lanes[lane].length > 0).map((lane) => {
       const rows = lanes[lane];
       const folded = lane === "ended" && !endedOpen;
       return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-sub", "data-lane": lane, children: [
@@ -818,6 +933,162 @@ function EmbeddedTasks({ tasks, loaded, history, selected, detail, endedOpen, on
         folded ? null : /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("ul", { className: "dah-list", children: rows.map(item) })
       ] }, lane);
     })
+  ] });
+}
+function InlineAnswer({ task, t, onDone }) {
+  const [text, setText] = (0, import_react.useState)("");
+  const action = useAction(onDone);
+  const send2 = () => {
+    const answer = text.trim();
+    if (answer === "" || action.busy) return;
+    action.run(() => answerTask(task.task_id, answer), t("act.answer.done"));
+  };
+  if (action.done !== void 0) return /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-done", children: action.done });
+  return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-inline-answer", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(
+      "textarea",
+      {
+        className: "dah-input",
+        rows: 2,
+        maxLength: 4e3,
+        value: text,
+        placeholder: t("answer.placeholder"),
+        disabled: action.busy,
+        "aria-label": t("answer.title"),
+        onChange: (event) => {
+          setText(event.target.value);
+        },
+        onKeyDown: (event) => {
+          if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) send2();
+        }
+      }
+    ),
+    /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-row-actions", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("button", { type: "button", className: "dah-btn", "data-size": "sm", "data-tone": "primary", disabled: action.busy || text.trim() === "", onClick: send2, children: action.busy ? t("answer.busy") : t("answer.send") }),
+      action.error !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-error-text", children: actionError(action.error, t) }) : null
+    ] })
+  ] });
+}
+function AckInline({ task, t, onDone }) {
+  const action = useAction(onDone);
+  if (action.done !== void 0) return /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-done", children: action.done });
+  return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(import_jsx_runtime2.Fragment, { children: [
+    /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("button", { type: "button", className: "dah-btn", "data-size": "sm", disabled: action.busy, title: t("detail.ack.hint"), onClick: () => {
+      action.run(() => ackTask(task.task_id), t("act.ack.done"));
+    }, children: action.busy ? t("detail.ack.busy") : t("detail.ack") }),
+    action.error !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-error-text", children: actionError(action.error, t) }) : null
+  ] });
+}
+function NeedItem({ task, on, detail, now, t, onToggle, onChanged }) {
+  const kind = needOf(task) ?? "failed";
+  const holder = task.origin?.kind === "local" ? task.origin.executor ?? task.assigned_to ?? task.agent : task.assigned_to ?? task.agent;
+  const meta = [holder, originText(task, t), task.attempts > 1 ? t("embed.attempts", { n: task.attempts }) : void 0, relative(task.updated_at ?? task.created_at, t, now)].filter(present);
+  const note = kind === "answer" ? task.question?.text ?? task.result?.needs_input ?? task.message : [task.result?.error?.code, task.result?.error?.message ?? task.result?.summary ?? task.message].filter(present).join(" \xB7 ");
+  const badge = kind === "answer" ? t("need.answer") : task.status === "dead" ? t("need.dead") : t("need.failed");
+  const canAnswer = kind === "answer" && answerable(task);
+  return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("li", { className: "dah-item dah-need", "data-on": on, "data-need": kind, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-item-row", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-item-top", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-item-title", title: `${task.title}
+${task.task_id}`, children: task.title }),
+        /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-badge", "data-tone": kind === "answer" ? "pending" : "failed", children: badge })
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-item-meta", title: absolute(task.created_at), children: meta.join(" \xB7 ") }),
+      present(note) ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-need-note", "data-tone": kind === "failed" ? "failed" : void 0, children: note }) : null
+    ] }),
+    canAnswer ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { className: "dah-need-body", children: /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(InlineAnswer, { task, t, onDone: onChanged }) }) : null,
+    /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-item-actions", children: [
+      kind === "failed" ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(RetryButton, { task, t, onDone: onChanged, primary: true }) : null,
+      kind === "failed" ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(AckInline, { task, t, onDone: onChanged }) : null,
+      kind === "answer" && !canAnswer && task.origin?.kind === "local" ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-muted", children: t("need.local") }) : null,
+      kind === "answer" ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(ClearWaiting, { task, t, onDone: onChanged }) : null,
+      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-spacer" }),
+      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("button", { type: "button", className: "dah-btn", "data-size": "sm", "data-kind": "plain", "aria-expanded": on, onClick: () => {
+        onToggle(task.task_id);
+      }, children: on ? t("act.details.hide") : t("act.details") })
+    ] }),
+    on ? detail : null
+  ] });
+}
+function AckAll({ ids, t, onDone }) {
+  const [asking, setAsking] = (0, import_react.useState)(false);
+  const action = useAction(onDone);
+  if (ids.length < 2) return null;
+  if (action.done !== void 0) return /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-done", children: action.done });
+  if (!asking) {
+    return /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("button", { type: "button", className: "dah-btn", "data-size": "sm", "data-kind": "plain", title: t("act.ack.all.hint", { n: ids.length }), onClick: () => {
+      setAsking(true);
+    }, children: t("act.ack.all") });
+  }
+  return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("span", { className: "dah-confirm", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-muted", children: t("act.ack.all.ask", { n: ids.length }) }),
+    /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(
+      "button",
+      {
+        type: "button",
+        className: "dah-btn",
+        "data-size": "sm",
+        "data-tone": "primary",
+        disabled: action.busy,
+        onClick: () => {
+          action.run(async () => {
+            for (const id of ids) await ackTask(id);
+          }, t("act.ack.all.done", { n: ids.length }));
+        },
+        children: action.busy ? t("detail.ack.busy") : t("act.ack.all")
+      }
+    ),
+    /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("button", { type: "button", className: "dah-btn", "data-size": "sm", "data-kind": "plain", disabled: action.busy, onClick: () => {
+      setAsking(false);
+    }, children: t("waiting.cancel.keep") }),
+    action.error !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-error-text", children: actionError(action.error, t) }) : null
+  ] });
+}
+function NeedSection({ tasks, loaded, selected, detail, now, t, onToggle, onChanged, anchor }) {
+  if (!loaded) return null;
+  if (tasks.length === 0) {
+    return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("section", { className: "dah-need-card", "data-empty": "true", ref: anchor, "aria-label": t("need.title"), children: [
+      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-ok-dot", "aria-hidden": "true" }),
+      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { children: t("need.none") })
+    ] });
+  }
+  const failed = tasks.filter((task) => needOf(task) === "failed").map((task) => task.task_id);
+  return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("section", { className: "dah-need-card", ref: anchor, "aria-label": t("need.title"), children: [
+    /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-need-head", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-need-title", children: t("need.title") }),
+      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-count", "data-tone": "pending", children: String(tasks.length) }),
+      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-spacer" }),
+      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(AckAll, { ids: failed, t, onDone: onChanged })
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("ul", { className: "dah-list", children: tasks.map((task) => /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(NeedItem, { task, on: selected === task.task_id, detail, now, t, onToggle, onChanged }, task.task_id)) })
+  ] });
+}
+function SearchBox({ value, onChange, found, t }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-search", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("svg", { className: "dah-search-icon", viewBox: "0 0 16 16", width: "14", height: "14", "aria-hidden": "true", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("circle", { cx: "7", cy: "7", r: "4.6", fill: "none", stroke: "currentColor", strokeWidth: "1.6" }),
+      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("path", { d: "M10.6 10.6 L14 14", stroke: "currentColor", strokeWidth: "1.6", strokeLinecap: "round" })
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(
+      "input",
+      {
+        type: "search",
+        className: "dah-search-input",
+        value,
+        placeholder: t("search.placeholder"),
+        "aria-label": t("search.placeholder"),
+        onChange: (event) => {
+          onChange(event.target.value);
+        },
+        onKeyDown: (event) => {
+          if (event.key === "Escape") onChange("");
+        }
+      }
+    ),
+    value !== "" && found !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-search-found", children: t("search.found", { n: found }) }) : null,
+    value !== "" ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("button", { type: "button", className: "dah-search-clear", "aria-label": t("search.clear"), onClick: () => {
+      onChange("");
+    }, children: "\xD7" }) : null
   ] });
 }
 function EmbeddedFallback({ tasks, selected, detail, now, t, onToggle }) {
@@ -967,7 +1238,7 @@ function SessionView({ taskId, count, t }) {
   const total = doc?.total ?? count;
   const more = doc !== void 0 && entries.length < total;
   return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-session", children: [
-    error !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { className: "dah-alert", role: "alert", children: t("error.section", { error: messageOf(error) }) }) : null,
+    error !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { className: "dah-alert", role: "alert", children: t("error.section", { error: shortError(error, t) }) }) : null,
     entries.length === 0 && busy ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { className: "dah-muted", children: t("detail.session.loading") }) : null,
     doc !== void 0 && entries.length === 0 && !busy ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { className: "dah-muted", children: t("detail.session.none") }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("ol", { className: "dah-session-list", children: entries.map((entry, index) => {
@@ -1021,7 +1292,7 @@ function AckButton({ task, t, onDone }) {
         children: busy ? t("detail.ack.busy") : t("detail.ack")
       }
     ),
-    error !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-error-text", children: t("detail.ack.failed", { error: messageOf(error) }) }) : null
+    error !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-error-text", children: t("detail.ack.failed", { error: shortError(error, t) }) }) : null
   ] });
 }
 function ClearWaiting({ task, t, onDone }) {
@@ -1065,7 +1336,7 @@ function ClearWaiting({ task, t, onDone }) {
         children: busy ? t("waiting.busy") : t(action === "ack" ? "waiting.ack" : "waiting.cancel")
       }
     ),
-    error !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-error-text", children: t("waiting.failed", { error: messageOf(error) }) }) : null
+    error !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-error-text", children: t("waiting.failed", { error: shortError(error, t) }) }) : null
   ] });
 }
 function duration2(ms, t) {
@@ -1122,7 +1393,7 @@ function AnswerBox({ task, t, onDone }) {
       ),
       /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-row-actions", children: [
         /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("button", { type: "button", className: "dah-btn", "data-size": "sm", "data-tone": "primary", disabled: busy || text.trim() === "", onClick: send2, children: busy ? t("answer.busy") : t("answer.send") }),
-        error !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-error-text", children: t("answer.failed", { error: messageOf(error) }) }) : null
+        error !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-error-text", children: t("answer.failed", { error: shortError(error, t) }) }) : null
       ] })
     ] })
   ] });
@@ -1292,6 +1563,11 @@ function TaskDetailView({ detail, t, now, onClose, onTask, onChanged }) {
   const takenOver = task !== void 0 && task.origin?.kind !== "local" && task.fallback_by !== void 0 && task.fallback_by !== "";
   const reason = task === void 0 || !takenOver ? void 0 : fallbackReason(task.history);
   const failed = task !== void 0 && (task.status === "failed" || task.status === "dead");
+  const [more, setMore] = (0, import_react.useState)(false);
+  const changed = () => {
+    onChanged?.();
+  };
+  const hasResult = result !== void 0 && (present(result.summary) || result.error !== void 0 || present(result.needs_input));
   return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-detail", role: "region", "aria-label": t("detail.title"), children: [
     /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-detail-head", children: [
       /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("h3", { className: "dah-detail-title", children: [
@@ -1299,26 +1575,50 @@ function TaskDetailView({ detail, t, now, onClose, onTask, onChanged }) {
         task !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-sub-line dah-id", children: task.task_id }) : null
       ] }),
       task !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-badge", "data-pill": "true", "data-tone": task.status, children: statusLabel(task.status, t) }) : null,
-      task !== void 0 && laneOf(task) === "waiting" ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(ClearWaiting, { task, t, onDone: () => {
-        onChanged?.();
-      } }) : failed && task !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(AckButton, { task, t, onDone: () => {
-        onChanged?.();
-      } }) : null,
       /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("button", { type: "button", className: "dah-btn", "data-size": "sm", "data-icon": "true", onClick: onClose, "aria-label": t("detail.close"), children: "\xD7" })
     ] }),
-    detail.error !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { className: "dah-alert", role: "alert", children: t("error.section", { error: messageOf(detail.error) }) }) : null,
+    task !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-detail-actions", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(RetryButton, { task, t, onDone: changed, primary: failed }, `retry-${task.task_id}-${task.status}`),
+      laneOf(task) === "waiting" ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(ClearWaiting, { task, t, onDone: changed }) : failed ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(AckButton, { task, t, onDone: changed }) : null,
+      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-spacer" }),
+      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(CopyId, { id: task.task_id, t })
+    ] }) : null,
+    detail.error !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { className: "dah-alert", role: "alert", children: actionError(detail.error, t) }) : null,
     task === void 0 ? detail.error === void 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(Empty, { children: t("detail.loading") }) : null : /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(import_jsx_runtime2.Fragment, { children: [
+      answerable(task) ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(AnswerBox, { task, t, onDone: changed }, `${task.task_id}#${String(task.answers_count ?? 0)}`) : null,
+      hasResult && result !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-block", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("h4", { className: "dah-block-title", children: t("detail.result") }),
+        /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-result", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { children: /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-badge", "data-tone": result.status === "completed" ? "completed" : result.status === "partial" ? "waiting" : "failed", children: result.status }) }),
+          result.error !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-error-text", children: [
+            `${t("detail.error")}: ${result.error.code ?? ""}${result.error.message !== void 0 && result.error.message !== "" ? ` \u2014 ${result.error.message}` : ""}`,
+            result.error.retryable ? ` (${t("detail.retryable")})` : ""
+          ] }) : null,
+          result.summary !== void 0 && result.summary !== "" ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("pre", { className: "dah-pre", children: result.summary }) : null,
+          result.needs_input !== void 0 && result.needs_input !== "" ? /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-text", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("b", { children: [
+              t("detail.needs"),
+              ": "
+            ] }),
+            result.needs_input
+          ] }) : null
+        ] })
+      ] }) : null,
+      task.message !== void 0 && task.message !== "" ? /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-block", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("h4", { className: "dah-block-title", children: t("detail.message") }),
+        /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { className: "dah-text", children: task.message })
+      ] }) : null,
       /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("dl", { className: "dah-meta", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { children: [
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("dt", { children: t("detail.meta.agent") }),
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("dd", { className: "dah-id", children: task.assigned_to !== void 0 && task.assigned_to !== task.agent ? `${task.agent} \u2192 ${task.assigned_to}` : task.agent })
+        ] }),
         task.origin !== void 0 && task.origin.kind !== "controller" ? /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { children: [
           /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("dt", { children: t("detail.meta.origin") }),
           /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("dd", { children: [
             originText(task, t) ?? task.origin.kind,
             present(task.origin.executor) ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-sub-line dah-id", children: task.origin.executor }) : null
           ] })
-        ] }) : null,
-        present(task.dsh_profile) ? /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { children: [
-          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("dt", { children: t("detail.meta.profile") }),
-          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("dd", { className: "dah-id", children: task.dsh_profile })
         ] }) : null,
         task.stage !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { children: [
           /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("dt", { children: t("detail.meta.stage") }),
@@ -1329,97 +1629,23 @@ function TaskDetailView({ detail, t, now, onClose, onTask, onChanged }) {
           /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("dd", { children: `${t(FALLBACK_KEY[reason ?? "other"])} \xB7 ${task.fallback_by}` })
         ] }) : null,
         /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { children: [
-          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("dt", { children: t("detail.meta.target") }),
-          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("dd", { className: "dah-id", children: task.agent })
-        ] }),
-        /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { children: [
-          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("dt", { children: t("detail.meta.assigned") }),
-          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("dd", { className: "dah-id", children: task.assigned_to ?? t("value.none") })
-        ] }),
-        task.preferred_agent !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { children: [
-          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("dt", { children: t("detail.meta.preferred") }),
-          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("dd", { className: "dah-id", children: task.sticky_key !== void 0 ? `${task.preferred_agent} \xB7 ${task.sticky_key}` : task.preferred_agent })
-        ] }) : null,
-        /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { children: [
-          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("dt", { children: t("detail.meta.type") }),
-          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("dd", { children: task.type })
-        ] }),
-        /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { children: [
-          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("dt", { children: t("detail.meta.priority") }),
-          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("dd", { children: t(`priority.${task.priority}`) })
-        ] }),
-        /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { children: [
-          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("dt", { children: t("detail.meta.attempts") }),
-          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("dd", { className: "dah-num", children: String(task.attempts) })
-        ] }),
-        /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { children: [
-          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("dt", { children: t("detail.meta.progress") }),
-          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("dd", { className: "dah-num", children: percent(task.progress) ?? t("value.none") })
-        ] }),
-        /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { children: [
-          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("dt", { children: t("detail.meta.lease") }),
-          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("dd", { title: absolute(task.lease_until), children: until(task.lease_until, t, now) })
-        ] }),
-        /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { children: [
           /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("dt", { children: t("detail.meta.created") }),
           /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("dd", { title: absolute(task.created_at), children: relative(task.created_at, t, now) })
         ] }),
-        /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { children: [
-          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("dt", { children: t("detail.meta.deps") }),
-          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("dd", { children: task.depends_on.length === 0 ? t("value.none") : /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-chips", children: task.depends_on.map((id) => /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("button", { type: "button", className: "dah-chip dah-id", onClick: () => {
-            onTask(id);
-          }, children: id }, id)) }) })
-        ] }),
-        /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { children: [
-          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("dt", { children: t("detail.meta.context") }),
-          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("dd", { children: /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(Chips, { items: task.context_keys, empty: t("value.none") }) })
-        ] })
+        task.attempts > 1 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { children: [
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("dt", { children: t("detail.meta.attempts") }),
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("dd", { className: "dah-num", children: String(task.attempts) })
+        ] }) : null
       ] }),
-      answerable(task) ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(AnswerBox, { task, t, onDone: () => {
-        onChanged?.();
-      } }, `${task.task_id}#${String(task.answers_count ?? 0)}`) : null,
-      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(LifecycleView, { taskId: task.task_id, tick: detail.at, t, now }),
-      task.message !== void 0 && task.message !== "" ? /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-block", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("h4", { className: "dah-block-title", children: t("detail.message") }),
-        /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { className: "dah-text", children: task.message })
-      ] }) : null,
-      task.instruction !== void 0 && task.instruction !== "" ? /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-block", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("h4", { className: "dah-block-title", children: t("detail.instruction") }),
-        /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("pre", { className: "dah-pre", children: task.instruction })
-      ] }) : null,
-      /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-block", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("h4", { className: "dah-block-title", children: t("detail.inputs") }),
-        /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(Chips, { items: task.inputs, empty: t("value.none") })
-      ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-block", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("h4", { className: "dah-block-title", children: t("detail.result") }),
-        result === void 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { className: "dah-muted", children: t("detail.result.none") }) : /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-result", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { children: /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-badge", "data-tone": result.status === "completed" ? "completed" : result.status === "partial" ? "waiting" : "failed", children: result.status }) }),
-          result.summary !== void 0 && result.summary !== "" ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("pre", { className: "dah-pre", children: result.summary }) : null,
-          result.error !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-error-text", children: [
-            `${t("detail.error")}: ${result.error.code ?? ""}${result.error.message !== void 0 && result.error.message !== "" ? ` \u2014 ${result.error.message}` : ""}`,
-            result.error.retryable ? ` (${t("detail.retryable")})` : ""
-          ] }) : null,
-          result.needs_input !== void 0 && result.needs_input !== "" ? /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-text", children: [
-            /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("b", { children: [
-              t("detail.needs"),
-              ": "
-            ] }),
-            result.needs_input
-          ] }) : null
-        ] })
-      ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-block", children: [
+      (result?.outputs ?? []).length === 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-block", children: [
         /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("h4", { className: "dah-block-title", children: t("detail.outputs") }),
-        (result?.outputs ?? []).length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { className: "dah-muted", children: t("detail.outputs.none") }) : /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(import_jsx_runtime2.Fragment, { children: [
-          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("ul", { className: "dah-files", children: (result?.outputs ?? []).map((file) => /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("li", { children: [
-            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-id", children: file.name }),
-            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-muted", children: bytes(file.bytes) }),
-            file.type !== void 0 && file.type !== "" ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-chip", children: file.type }) : null,
-            file.description !== void 0 && file.description !== "" ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-muted", children: file.description }) : null
-          ] }, file.name)) }),
-          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("p", { className: "dah-note", children: t("detail.outputs.note") })
-        ] })
+        /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("ul", { className: "dah-files", children: (result?.outputs ?? []).map((file) => /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("li", { children: [
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-id", children: file.name }),
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-muted", children: bytes(file.bytes) }),
+          file.type !== void 0 && file.type !== "" ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-chip", children: file.type }) : null,
+          file.description !== void 0 && file.description !== "" ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-muted", children: file.description }) : null
+        ] }, file.name)) }),
+        /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("p", { className: "dah-note", children: t("detail.outputs.note") })
       ] }),
       /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-block", children: [
         /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("h4", { className: "dah-block-title", children: t("detail.timeline") }),
@@ -1436,10 +1662,79 @@ function TaskDetailView({ detail, t, now, onClose, onTask, onChanged }) {
           ] }, `${event.at ?? ""}-${String(index)}`);
         }) })
       ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-block", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("h4", { className: "dah-block-title", children: t("detail.session") }),
-        /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(SessionView, { taskId: task.task_id, count: task.session_entries ?? 0, t })
-      ] })
+      /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("button", { type: "button", className: "dah-more", "aria-expanded": more, onClick: () => {
+        setMore(!more);
+      }, children: [
+        /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(Caret, {}),
+        more ? t("detail.less") : t("detail.more")
+      ] }),
+      more ? /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(import_jsx_runtime2.Fragment, { children: [
+        /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("dl", { className: "dah-meta", children: [
+          present(task.dsh_profile) ? /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { children: [
+            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("dt", { children: t("detail.meta.profile") }),
+            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("dd", { className: "dah-id", children: task.dsh_profile })
+          ] }) : null,
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { children: [
+            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("dt", { children: t("detail.meta.target") }),
+            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("dd", { className: "dah-id", children: task.agent })
+          ] }),
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { children: [
+            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("dt", { children: t("detail.meta.assigned") }),
+            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("dd", { className: "dah-id", children: task.assigned_to ?? t("value.none") })
+          ] }),
+          task.preferred_agent !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { children: [
+            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("dt", { children: t("detail.meta.preferred") }),
+            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("dd", { className: "dah-id", children: task.sticky_key !== void 0 ? `${task.preferred_agent} \xB7 ${task.sticky_key}` : task.preferred_agent })
+          ] }) : null,
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { children: [
+            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("dt", { children: t("detail.meta.type") }),
+            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("dd", { children: task.type })
+          ] }),
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { children: [
+            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("dt", { children: t("detail.meta.priority") }),
+            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("dd", { children: t(`priority.${task.priority}`) })
+          ] }),
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { children: [
+            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("dt", { children: t("detail.meta.attempts") }),
+            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("dd", { className: "dah-num", children: String(task.attempts) })
+          ] }),
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { children: [
+            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("dt", { children: t("detail.meta.progress") }),
+            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("dd", { className: "dah-num", children: percent(task.progress) ?? t("value.none") })
+          ] }),
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { children: [
+            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("dt", { children: t("detail.meta.lease") }),
+            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("dd", { title: absolute(task.lease_until), children: until(task.lease_until, t, now) })
+          ] }),
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { children: [
+            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("dt", { children: t("detail.meta.deps") }),
+            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("dd", { children: task.depends_on.length === 0 ? t("value.none") : /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-chips", children: task.depends_on.map((id) => /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("button", { type: "button", className: "dah-chip dah-id", onClick: () => {
+              onTask(id);
+            }, children: id }, id)) }) })
+          ] }),
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { children: [
+            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("dt", { children: t("detail.meta.context") }),
+            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("dd", { children: /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(Chips, { items: task.context_keys, empty: t("value.none") }) })
+          ] })
+        ] }),
+        task.instruction !== void 0 && task.instruction !== "" ? /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-block", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("h4", { className: "dah-block-title", children: t("detail.instruction") }),
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("pre", { className: "dah-pre", children: task.instruction })
+        ] }) : null,
+        /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-block", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("h4", { className: "dah-block-title", children: t("detail.inputs") }),
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(Chips, { items: task.inputs, empty: t("value.none") })
+        ] }),
+        hasResult ? null : /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-block", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("h4", { className: "dah-block-title", children: t("detail.result") }),
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { className: "dah-muted", children: t("detail.result.none") })
+        ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(LifecycleView, { taskId: task.task_id, tick: detail.at, t, now }),
+        /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-block", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("h4", { className: "dah-block-title", children: t("detail.session") }),
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(SessionView, { taskId: task.task_id, count: task.session_entries ?? 0, t })
+        ] })
+      ] }) : null
     ] })
   ] });
 }
@@ -1453,6 +1748,8 @@ function AgentHubPage({ t, embedded = false, onOverview }) {
   const [requestStatus, setRequestStatus] = (0, import_react.useState)("pending");
   const [auto, setAuto] = (0, import_react.useState)(true);
   const [selected, setSelected] = (0, import_react.useState)(void 0);
+  const [query, setQuery] = (0, import_react.useState)("");
+  const needRef = (0, import_react.useRef)(null);
   const rootRef = (0, import_react.useRef)(null);
   const shown = useShown(rootRef, embedded);
   const { board, load } = useBoard(filter, requestStatus, auto, shown, onOverview);
@@ -1472,14 +1769,15 @@ function AgentHubPage({ t, embedded = false, onOverview }) {
   const online = listCounts.counts.online;
   const otherStates = countsText(statCounts.counts, t, (status) => status !== "online" && statCounts.counts[status] > 0);
   const pendingRequests = overview?.pending_requests ?? 0;
-  const tasks = board.tasks.data?.tasks ?? [];
+  const allTasks = board.tasks.data?.tasks ?? [];
+  const tasks = (0, import_react.useMemo)(() => query.trim() === "" ? allTasks : allTasks.filter((task) => matchesQuery(task, query)), [allTasks, query]);
   const agentOptions = (0, import_react.useMemo)(() => {
     const set = /* @__PURE__ */ new Set();
     for (const agent of agents) set.add(agent.agent_id);
-    for (const task of tasks) if (task.agent.startsWith("pool:")) set.add(task.agent);
+    for (const task of allTasks) if (task.agent.startsWith("pool:")) set.add(task.agent);
     if (filter.agent !== "") set.add(filter.agent);
     return [...set].sort();
-  }, [agents, tasks, filter.agent]);
+  }, [agents, allTasks, filter.agent]);
   const openTask = (0, import_react.useCallback)((id) => {
     setSelected(id);
     setFolds((previous) => previous.tasks === false ? { ...previous, tasks: true } : previous);
@@ -1617,25 +1915,61 @@ function AgentHubPage({ t, embedded = false, onOverview }) {
       setFolds((previous) => ({ ...previous, [part]: next }));
     };
     const inHistory = filter.history === "only";
-    const openCount = tasks.filter((task) => task.status !== "completed" && task.status !== "failed" && task.status !== "cancelled" && task.status !== "dead").length;
+    const need = inHistory ? [] : needsYou(allTasks);
+    const needShown = inHistory ? [] : needsYou(tasks);
+    const moving = allTasks.filter((task) => {
+      const lane = laneOf(task);
+      return lane === "running" || lane === "claimed";
+    }).length;
+    const queued = allTasks.filter((task) => laneOf(task) === "queued").length;
     const fallback = inHistory ? [] : fallbackTasks(tasks);
     const requestCount = board.requests.data === void 0 ? "" : String(board.requests.data.requests.length);
+    const loadedTasks = board.tasks.data !== void 0;
+    const refresh = () => {
+      load(true);
+    };
     const detailNode = selected === void 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { ref: detailRef, className: "dah-item-detail", children: /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(TaskDetailView, { detail, t, now, onClose: () => {
       setSelected(void 0);
-    }, onTask: openTask, onChanged: () => {
-      load(true);
-    } }) });
-    const summary = /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-summary", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-stat", title: t("desk.active.hint"), children: [
-        /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-stat-label", children: t("desk.active") }),
-        /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-stat-value", children: board.tasks.data === void 0 || inHistory ? t("value.none") : String(openCount) })
+    }, onTask: openTask, onChanged: refresh }) });
+    const value = (n) => !loadedTasks || inHistory ? t("value.none") : String(n);
+    const summary = /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-summary", "data-cells": "4", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(
+        "button",
+        {
+          type: "button",
+          className: "dah-stat",
+          "data-tone": need.length > 0 ? "pending" : void 0,
+          title: t("stat.need.hint"),
+          onClick: () => {
+            if (inHistory) setFilter((previous) => ({ ...previous, history: "hide" }));
+            needRef.current?.scrollIntoView?.({ block: "start", behavior: "smooth" });
+          },
+          children: [
+            /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("span", { className: "dah-stat-label", children: [
+              /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-dot", "aria-hidden": "true" }),
+              t("stat.need")
+            ] }),
+            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-stat-value", children: value(need.length) })
+          ]
+        }
+      ),
+      /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-stat", "data-tone": moving > 0 ? "running" : void 0, title: t("stat.moving.hint"), children: [
+        /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("span", { className: "dah-stat-label", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-dot", "aria-hidden": "true" }),
+          t("stat.moving")
+        ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-stat-value", children: value(moving) })
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-stat", title: t("stat.queued.hint"), children: [
+        /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-stat-label", children: t("stat.queued") }),
+        /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-stat-value", children: value(queued) })
       ] }),
       /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(
         "div",
         {
           className: "dah-stat",
           "data-tone": statCounts.counts.online > 0 ? "online" : "offline",
-          title: t("stat.online.counts", { list: countsText(statCounts.counts, t, () => true) }),
+          title: [t("stat.online.counts", { list: countsText(statCounts.counts, t, () => true) }), pendingRequests > 0 ? `${t("stat.requests")} ${String(pendingRequests)}` : ""].filter(present).join("\n"),
           children: [
             /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("span", { className: "dah-stat-label", children: [
               /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-dot", "aria-hidden": "true" }),
@@ -1644,18 +1978,10 @@ function AgentHubPage({ t, embedded = false, onOverview }) {
             /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("span", { className: "dah-stat-value", children: [
               String(statCounts.counts.online),
               /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-stat-of", children: `/${String(statCounts.total - (overview?.dormant_agents ?? 0))}` })
-            ] }),
-            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-stat-note", children: otherStates === "" ? t("stat.online.of", { n: statCounts.total }) : otherStates })
+            ] })
           ]
         }
-      ),
-      /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-stat", "data-tone": pendingRequests > 0 ? "pending" : void 0, children: [
-        /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("span", { className: "dah-stat-label", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-dot", "aria-hidden": "true" }),
-          t("stat.requests")
-        ] }),
-        /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-stat-value", children: overview === void 0 ? t("value.none") : String(pendingRequests) })
-      ] })
+      )
     ] });
     const taskTools = /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("span", { className: "dah-tools", children: [
       /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(
@@ -1665,8 +1991,8 @@ function AgentHubPage({ t, embedded = false, onOverview }) {
           value: filter.agent,
           "aria-label": t("tasks.col.agent"),
           onChange: (event) => {
-            const value = event.target.value;
-            setFilter((previous) => ({ ...previous, agent: value }));
+            const next = event.target.value;
+            setFilter((previous) => ({ ...previous, agent: next }));
           },
           children: [
             /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("option", { value: "", children: t("tasks.filter.agent") }),
@@ -1680,6 +2006,7 @@ function AgentHubPage({ t, embedded = false, onOverview }) {
           type: "button",
           className: "dah-btn",
           "data-size": "sm",
+          "data-kind": "plain",
           "aria-pressed": inHistory,
           onClick: () => {
             setSelected(void 0);
@@ -1689,54 +2016,69 @@ function AgentHubPage({ t, embedded = false, onOverview }) {
         }
       )
     ] });
+    const selectedInNeed = selected !== void 0 && needShown.some((task) => task.task_id === selected);
     return /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { className: "dah-page", "data-embedded": "true", ref: rootRef, children: /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-inner", children: [
       /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-toolbar", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-updated", children: board.loadedAt === void 0 ? "" : t("updated", { time: clock(board.loadedAt) }) }),
+        /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-updated", "data-live": auto, children: board.loadedAt === void 0 ? "" : t("updated", { time: clock(board.loadedAt) }) }),
         /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-spacer" }),
-        /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("label", { className: "dah-check", title: t("embed.auto.hint", { n: REFRESH_MS / 1e3 }), children: [
-          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("input", { type: "checkbox", checked: auto, onChange: (event) => {
+        /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("label", { className: "dah-switch", title: t("embed.auto.hint", { n: REFRESH_MS / 1e3 }), children: [
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("input", { type: "checkbox", role: "switch", checked: auto, onChange: (event) => {
             setAuto(event.target.checked);
           } }),
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-switch-track", "aria-hidden": "true" }),
           t("embed.auto")
         ] }),
-        /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("button", { type: "button", className: "dah-btn", "data-size": "sm", disabled: board.refreshing, onClick: () => {
-          load(true);
-        }, children: board.refreshing ? t("refreshing") : t("refresh") })
+        /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("button", { type: "button", className: "dah-btn", "data-size": "sm", "data-kind": "plain", disabled: board.refreshing, onClick: refresh, children: board.refreshing ? t("refreshing") : t("refresh") })
       ] }),
       nothing ? board.first || board.lastError === void 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(Empty, { children: t("loading") }) : failedAlert : /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(import_jsx_runtime2.Fragment, { children: [
         staleAlert,
         summary,
+        inHistory ? null : /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(
+          NeedSection,
+          {
+            tasks: needShown,
+            loaded: loadedTasks,
+            selected,
+            detail: detailNode,
+            now,
+            t,
+            onToggle: toggleTask,
+            onChanged: refresh,
+            anchor: needRef
+          }
+        ),
         /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(
           EmbeddedFold,
           {
             part: "tasks",
             title: inHistory ? t("history.show") : t("tasks.title"),
-            count: board.tasks.data === void 0 ? "" : String(tasks.length),
+            count: loadedTasks ? String(inHistory ? tasks.length : tasks.length - needShown.length) : "",
             open: isOpen("tasks"),
             onToggle: () => {
               flip("tasks");
             },
             tools: taskTools,
             children: [
+              /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(SearchBox, { value: query, onChange: setQuery, found: loadedTasks ? tasks.length : void 0, t }),
               /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(SectionError, { error: board.tasks.error, t }),
               /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(
                 EmbeddedTasks,
                 {
                   tasks,
-                  loaded: board.tasks.data !== void 0,
+                  loaded: loadedTasks,
                   history: inHistory,
+                  query,
                   selected,
+                  elsewhere: selectedInNeed,
                   detail: detailNode,
-                  endedOpen: isOpen("ended"),
+                  endedOpen: isOpen("ended") || query.trim() !== "",
                   onEnded: () => {
                     flip("ended");
                   },
                   now,
                   t,
                   onToggle: toggleTask,
-                  onChanged: () => {
-                    load(true);
-                  }
+                  onChanged: refresh
                 }
               )
             ]
@@ -1755,7 +2097,7 @@ function AgentHubPage({ t, embedded = false, onOverview }) {
             },
             children: [
               /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(SectionError, { error: board.agents.error, t }),
-              /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(EmbeddedAgents, { agents, tasks, loaded: board.agents.data !== void 0, now, t, onTask: openTask })
+              /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(EmbeddedAgents, { agents, tasks: allTasks, loaded: board.agents.data !== void 0, now, t, onTask: openTask })
             ]
           }
         ),
@@ -1774,7 +2116,7 @@ function AgentHubPage({ t, embedded = false, onOverview }) {
             },
             tools: /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("select", { className: "dah-select", value: requestStatus, onChange: (event) => {
               setRequestStatus(event.target.value);
-            }, "aria-label": t("requests.col.status"), children: REQUEST_FILTERS.map((value) => /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("option", { value, children: t(`req.${value}`) }, value)) }),
+            }, "aria-label": t("requests.col.status"), children: REQUEST_FILTERS.map((item) => /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("option", { value: item, children: t(`req.${item}`) }, item)) }),
             children: [
               pendingRequests > 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { className: "dah-alert", "data-kind": "warn", children: t("approve.hint", { n: pendingRequests }) }) : null,
               /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(SectionError, { error: board.requests.error, t }),
@@ -1818,6 +2160,26 @@ function AgentHubPage({ t, embedded = false, onOverview }) {
     staleAlert,
     overviewBlock,
     pendingRequests > 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { className: "dah-alert", "data-kind": "warn", children: t("approve.hint", { n: pendingRequests }) }) : null,
+    filter.history === "only" ? null : /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(
+      NeedSection,
+      {
+        tasks: needsYou(tasks),
+        loaded: board.tasks.data !== void 0,
+        selected,
+        now,
+        t,
+        detail: selected !== void 0 && needsYou(tasks).some((task) => task.task_id === selected) ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { ref: detailRef, children: /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(TaskDetailView, { detail, t, now, onClose: () => {
+          setSelected(void 0);
+        }, onTask: openTask, onChanged: () => {
+          load(true);
+        } }) }) : null,
+        onToggle: toggleTask,
+        onChanged: () => {
+          load(true);
+        },
+        anchor: needRef
+      }
+    ),
     /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(AgentsSection, { agents, section: board.agents, now, t, onTask: openTask }),
     /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(RequestsSection, { section: board.requests, status: requestStatus, onStatus: setRequestStatus, now, t }),
     /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("section", { className: "dah-section", "aria-label": t("tasks.title"), children: [
@@ -1827,8 +2189,9 @@ function AgentHubPage({ t, embedded = false, onOverview }) {
         /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-spacer" }),
         taskFilters
       ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(SearchBox, { value: query, onChange: setQuery, found: board.tasks.data === void 0 ? void 0 : tasks.length, t }),
       /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(SectionError, { error: board.tasks.error, t }),
-      tasks.length === 0 ? board.tasks.data !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(Empty, { children: filter.status === "all" && filter.agent === "" ? t("tasks.empty.all") : t("tasks.empty") }) : null : /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { className: "dah-table-wrap", children: /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("table", { className: "dah-table", children: [
+      tasks.length === 0 ? board.tasks.data !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(Empty, { children: query.trim() !== "" ? t("search.none", { q: query.trim() }) : filter.status === "all" && filter.agent === "" ? t("tasks.empty.all") : t("tasks.empty") }) : null : /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { className: "dah-table-wrap", children: /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("table", { className: "dah-table", children: [
         /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("thead", { children: /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("tr", { children: [
           /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("th", { children: t("tasks.col.task") }),
           /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("th", { children: t("tasks.col.status") }),
@@ -1882,7 +2245,7 @@ function AgentHubPage({ t, embedded = false, onOverview }) {
           );
         }) })
       ] }) }),
-      selected !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { ref: detailRef, children: /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(TaskDetailView, { detail, t, now, onClose: () => {
+      selected !== void 0 && (filter.history === "only" || !needsYou(tasks).some((task) => task.task_id === selected)) ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { ref: detailRef, children: /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(TaskDetailView, { detail, t, now, onClose: () => {
         setSelected(void 0);
       }, onTask: openTask, onChanged: () => {
         load(true);
@@ -2068,7 +2431,7 @@ var zh = {
   "req.expired": "\u5DF2\u8FC7\u671F",
   "req.all": "\u5168\u90E8",
   "approve.hint": "\u6709 {n} \u4E2A\u52A0\u5165\u7533\u8BF7\u7B49\u5F85\u5BA1\u6279\u3002\u9762\u677F\u4E0D\u63D0\u4F9B\u5BA1\u6279\u6309\u94AE\uFF1A\u8BF7\u5728 DSH \u5BF9\u8BDD\u4E2D\u7528 agent_requests \u67E5\u770B\uFF0C\u518D\u7528 agent_approve \u6279\u51C6\uFF08\u53EF\u6536\u7A84\u80FD\u529B / \u5E76\u53D1\uFF09\u6216 agent_reject \u9A73\u56DE\u3002",
-  "readonly.hint": "\u672C\u9762\u677F\u53EA\u80FD\u56DE\u7B54 worker \u7684\u63D0\u95EE\uFF0C\u5176\u4F59\u53EA\u8BFB\uFF1B\u4EE4\u724C\u3001\u4EE4\u724C\u54C8\u5E0C\u548C poll secret \u6C38\u8FDC\u4E0D\u4F1A\u663E\u793A\u3002",
+  "readonly.hint": "\u8FD9\u91CC\u53EF\u4EE5\u56DE\u7B54 worker \u7684\u63D0\u95EE\u3001\u91CD\u8BD5\u3001\u6536\u8D77\u548C\u53D6\u6D88\u4EFB\u52A1\uFF1B\u5BA1\u6279 agent \u4ECD\u5728\u5BF9\u8BDD\u91CC\u505A\u3002\u4EE4\u724C\u3001\u4EE4\u724C\u54C8\u5E0C\u548C poll secret \u6C38\u8FDC\u4E0D\u4F1A\u663E\u793A\u3002",
   "agents.title": "Agent",
   "agents.empty": "\u8FD8\u6CA1\u6709 agent\u3002\u53EF\u5728 DSH \u4E2D\u7528 agent_provision \u76F4\u63A5\u7B7E\u53D1\uFF0C\u6216\u8BA9 agent \u53D1\u8D77 enroll \u7533\u8BF7\u540E\u7528 agent_approve \u6279\u51C6\u3002",
   "agents.col.agent": "Agent",
@@ -2299,7 +2662,48 @@ var zh = {
   "role.tool": "\u5DE5\u5177",
   "role.note": "\u5907\u6CE8",
   "role.system": "\u7CFB\u7EDF",
-  "desk.hint": "\u6570\u636E\u90FD\u6765\u81EA\u4E91\u7AEF\u4FE1\u9053\uFF1A\u672C\u673A\u6D3E\u7684\u6D3B\u3001\u5916\u90E8 agent \u7684\u6D3B\u90FD\u5728\u8FD9\u91CC\u3002\u4EE4\u724C\u548C\u5185\u7F51\u5730\u5740\u4E0D\u4F1A\u663E\u793A\u3002"
+  "desk.hint": "\u6570\u636E\u90FD\u6765\u81EA\u4E91\u7AEF\u4FE1\u9053\uFF1A\u672C\u673A\u6D3E\u7684\u6D3B\u3001\u5916\u90E8 agent \u7684\u6D3B\u90FD\u5728\u8FD9\u91CC\u3002\u4EE4\u724C\u548C\u5185\u7F51\u5730\u5740\u4E0D\u4F1A\u663E\u793A\u3002",
+  // Fewer steps: what needs you on top, actions on the row, search, plain error hints.
+  "need.title": "\u9700\u8981\u4F60\u5904\u7406",
+  "need.none": "\u6CA1\u6709\u8981\u4F60\u5904\u7406\u7684\u4E8B",
+  "need.answer": "\u8981\u4F60\u56DE\u7B54",
+  "need.failed": "\u5931\u8D25\u4E86",
+  "need.dead": "\u91CD\u8BD5\u7528\u5C3D",
+  "need.local": "\u672C\u673A\u4EFB\u52A1\uFF1A\u5728 DSH \u5BF9\u8BDD\u91CC\u56DE\u7B54",
+  "act.retry": "\u91CD\u8BD5",
+  "act.retry.busy": "\u91CD\u8BD5\u4E2D\u2026",
+  "act.retry.hint": "\u91CD\u65B0\u6392\u961F\uFF0C\u6D3E\u7ED9\u539F\u6765\u7684\u76EE\u6807\uFF0C\u5C1D\u8BD5\u6B21\u6570\u4ECE\u5934\u7B97",
+  "act.retry.done": "\u5DF2\u91CD\u65B0\u6392\u961F",
+  "act.ack.done": "\u5DF2\u6536\u8D77",
+  "act.cancel.done": "\u5DF2\u53D6\u6D88",
+  "act.answer.done": "\u5DF2\u4EA4\u56DE worker",
+  "act.failed": "\u6CA1\u6210\u529F\uFF1A{error}",
+  "act.copy": "\u590D\u5236 ID",
+  "act.copied": "\u5DF2\u590D\u5236",
+  "act.details": "\u8BE6\u60C5",
+  "act.ack.all": "\u5168\u90E8\u6536\u8D77",
+  "act.ack.all.hint": "\u628A\u8FD9 {n} \u4E2A\u5931\u8D25\u7684\u4EFB\u52A1\u90FD\u653E\u8FDB\u5386\u53F2",
+  "act.ack.all.ask": "\u6536\u8D77\u8FD9 {n} \u4E2A\u5931\u8D25\u7684\u4EFB\u52A1\uFF1F",
+  "act.ack.all.done": "\u6536\u8D77\u4E86 {n} \u4E2A",
+  "search.placeholder": "\u641C\u4EFB\u52A1\u540D\u3001ID\u3001agent",
+  "search.clear": "\u6E05\u9664\u641C\u7D22",
+  "search.found": "\u627E\u5230 {n} \u4E2A",
+  "search.none": "\u6CA1\u6709\u5305\u542B\u300C{q}\u300D\u7684\u4EFB\u52A1",
+  "stat.need": "\u9700\u8981\u4F60",
+  "stat.moving": "\u5728\u8DD1",
+  "stat.queued": "\u6392\u961F",
+  "stat.need.hint": "\u7B49\u4F60\u56DE\u7B54\u7684\u95EE\u9898\uFF0C\u52A0\u4E0A\u8FD8\u6CA1\u6536\u8D77\u7684\u5931\u8D25\u4EFB\u52A1",
+  "stat.moving.hint": "\u5DF2\u9886\u53D6\u548C\u8FDB\u884C\u4E2D\u7684\u4EFB\u52A1",
+  "stat.queued.hint": "\u8FD8\u6CA1\u4EBA\u9886\u7684\u4EFB\u52A1",
+  "detail.more": "\u66F4\u591A\u4FE1\u606F",
+  "detail.less": "\u9690\u85CF\u66F4\u591A\u4FE1\u606F",
+  "act.details.hide": "\u9690\u85CF\u8BE6\u60C5",
+  "detail.meta.agent": "\u8C01\u5728\u505A",
+  "error.hub.unreachable": "\u8FDE\u4E0D\u4E0A\u8C03\u5EA6\u4E2D\u5FC3\uFF08hub\uFF09\u3002\u786E\u8BA4 hub \u5728\u8FD0\u884C\uFF0C<DSH home>/agent-hub/controller.env \u91CC\u7684 DSH_HUB_URL \u5199\u5BF9\u4E86\u3002",
+  "error.hub.config": "DSH \u8FD8\u6CA1\u914D\u7F6E\u8C03\u5EA6\u4E2D\u5FC3\uFF1A\u5728 <DSH home>/agent-hub/controller.env \u5199\u597D DSH_HUB_URL \u548C DSH_HUB_TOKEN\uFF0C\u7136\u540E\u91CD\u542F DSH\u3002",
+  "error.hub.token": "hub \u4E0D\u8BA4\u8FD9\u53F0 DSH \u7684\u4EE4\u724C\uFF1A\u5728 hub \u4E0A\u91CD\u65B0\u7B7E\u53D1\uFF08controller add\uFF09\uFF0C\u6362\u6389 controller.env \u91CC\u7684 DSH_HUB_TOKEN\u3002",
+  "error.hub.other": "\u8C03\u5EA6\u4E2D\u5FC3\u51FA\u9519\u4E86\uFF08{code}\uFF09\uFF0C\u7A0D\u540E\u4F1A\u81EA\u52A8\u91CD\u8BD5\u3002",
+  "empty.tasks": "\u73B0\u5728\u6CA1\u6709\u4EFB\u52A1\u3002\u5728\u5BF9\u8BDD\u91CC\u8BA9 DSH \u7528 task_dispatch \u6D3E\u6D3B\uFF0C\u4EFB\u52A1\u4F1A\u51FA\u73B0\u5728\u8FD9\u91CC\u3002"
 };
 var en = {
   "page.title": "Agent hub",
@@ -2336,7 +2740,7 @@ var en = {
   "req.expired": "expired",
   "req.all": "all",
   "approve.hint": "{n} enrollment request(s) await approval. The panel has no approve button: in the DSH chat, review them with agent_requests, then agent_approve (optionally narrowing capabilities / concurrency) or agent_reject.",
-  "readonly.hint": "The only thing this panel changes is answering a worker's question; tokens, token hashes and poll secrets are never shown.",
+  "readonly.hint": "Here you can answer a worker's question, retry, put away and cancel tasks; approving agents still happens in chat. Tokens, token hashes and poll secrets are never shown.",
   "agents.title": "Agents",
   "agents.empty": "No agents yet. Provision one from DSH with agent_provision, or let an agent enroll and approve it with agent_approve.",
   "agents.col.agent": "Agent",
@@ -2566,7 +2970,47 @@ var en = {
   "role.tool": "tool",
   "role.note": "note",
   "role.system": "system",
-  "desk.hint": "Everything comes from the cloud channel: tasks dispatched here and by other agents alike. Tokens and internal addresses are never shown."
+  "desk.hint": "Everything comes from the cloud channel: tasks dispatched here and by other agents alike. Tokens and internal addresses are never shown.",
+  "need.title": "Needs you",
+  "need.none": "Nothing needs you",
+  "need.answer": "Asks you",
+  "need.failed": "Failed",
+  "need.dead": "Out of retries",
+  "need.local": "Local task: answer in the DSH chat",
+  "act.retry": "Retry",
+  "act.retry.busy": "Retrying\u2026",
+  "act.retry.hint": "Queue it again for the same target, attempts start over",
+  "act.retry.done": "Queued again",
+  "act.ack.done": "Put away",
+  "act.cancel.done": "Cancelled",
+  "act.answer.done": "Sent back to the worker",
+  "act.failed": "Did not work: {error}",
+  "act.copy": "Copy ID",
+  "act.copied": "Copied",
+  "act.details": "Details",
+  "act.ack.all": "Put all away",
+  "act.ack.all.hint": "Move these {n} failed tasks to history",
+  "act.ack.all.ask": "Put these {n} failed tasks away?",
+  "act.ack.all.done": "Put {n} away",
+  "search.placeholder": "Search title, ID, agent",
+  "search.clear": "Clear search",
+  "search.found": "{n} found",
+  "search.none": "No task contains \u201C{q}\u201D",
+  "stat.need": "Needs you",
+  "stat.moving": "Running",
+  "stat.queued": "Queued",
+  "stat.need.hint": "Questions waiting for you, plus failed tasks not yet put away",
+  "stat.moving.hint": "Claimed and running tasks",
+  "stat.queued.hint": "Tasks nobody has taken yet",
+  "detail.more": "More",
+  "detail.less": "Less",
+  "act.details.hide": "Hide details",
+  "detail.meta.agent": "Who",
+  "error.hub.unreachable": "Cannot reach the hub. Check that it runs and that DSH_HUB_URL in <DSH home>/agent-hub/controller.env is right.",
+  "error.hub.config": "This DSH has no hub configured: set DSH_HUB_URL and DSH_HUB_TOKEN in <DSH home>/agent-hub/controller.env, then restart DSH.",
+  "error.hub.token": "The hub refuses this DSH's token: issue a new one on the hub (controller add) and replace DSH_HUB_TOKEN in controller.env.",
+  "error.hub.other": "The hub had an error ({code}); it will be tried again.",
+  "empty.tasks": "No tasks right now. Ask DSH in chat to send one with task_dispatch and it shows up here."
 };
 var DICTIONARIES = { zh: { ...zh }, en: { ...en } };
 
@@ -2574,32 +3018,59 @@ var DICTIONARIES = { zh: { ...zh }, en: { ...en } };
 var STYLE_KEY = "dsh-client-ui-agent-hub/AgentHubPage.css";
 var AGENT_HUB_CSS = `
 .dah-page {
-  --dah-accent: #4d6bfe;
-  --dah-accent-soft: color-mix(in srgb, var(--dah-accent) 11%, transparent);
-  --dah-text: var(--dsw-alias-label-primary, #0f1115);
-  --dah-text-2: var(--dsw-alias-label-secondary, #61666b);
-  --dah-text-3: var(--dsw-alias-label-tertiary, #81858c);
-  --dah-line: var(--dsw-alias-border-l, #e1e5ee);
-  --dah-base: var(--dsw-alias-bg-base, #fff);
-  --dah-fill: var(--dsw-alias-bg-layer-1, #f9fafb);
-  --dah-fill-2: var(--dsw-alias-bg-layer-2, #f5f7fa);
-  --dah-hover: var(--dsw-alias-interactive-bg-hover, rgba(15, 17, 21, 0.05));
-  --dah-ok: var(--dsw-alias-state-success-primary, #22c55e);
-  --dah-warn: var(--dsw-alias-state-warn-primary, #f59e0b);
-  --dah-bad: var(--dsw-alias-state-error-primary, #ec1313);
-  --dah-idle: var(--dsw-alias-state-idle-primary, #d4d4d4);
+  --dah-accent: #0071e3;
+  --dah-accent-hover: #0077ed;
+  --dah-accent-soft: rgba(0, 113, 227, 0.1);
+  --dah-ring: rgba(0, 113, 227, 0.35);
+  --dah-text: #1d1d1f;
+  --dah-text-2: #6e6e73;
+  --dah-text-3: #86868b;
+  --dah-line: rgba(0, 0, 0, 0.08);
+  --dah-base: #ffffff;
+  --dah-fill: #f5f5f7;
+  --dah-fill-2: rgba(120, 120, 128, 0.12);
+  --dah-hover: rgba(0, 0, 0, 0.045);
+  --dah-ok: #34c759;
+  --dah-warn: #ff9500;
+  --dah-bad: #ff3b30;
+  --dah-idle: #aeaeb2;
+  --dah-shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 4px 18px rgba(0, 0, 0, 0.05);
   --dah-mono: var(--dsh-mono, ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace);
+  color-scheme: light;
   height: 100%;
   min-height: 0;
   overflow-y: auto;
   background: var(--dah-base);
   color: var(--dah-text);
-  font-family: var(--dsh-font, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
   font-size: 14px;
   line-height: 22px;
   container-type: inline-size;
   -webkit-font-smoothing: antialiased;
 }
+body[data-ds-dark-theme] .dah-page {
+  --dah-accent: #2997ff;
+  --dah-accent-hover: #47a6ff;
+  --dah-accent-soft: rgba(41, 151, 255, 0.16);
+  --dah-ring: rgba(41, 151, 255, 0.4);
+  --dah-text: #f5f5f7;
+  --dah-text-2: #a1a1a6;
+  --dah-text-3: #86868b;
+  --dah-line: rgba(255, 255, 255, 0.1);
+  --dah-base: #1c1c1e;
+  --dah-fill: #2c2c2e;
+  --dah-fill-2: rgba(118, 118, 128, 0.24);
+  --dah-hover: rgba(255, 255, 255, 0.07);
+  --dah-ok: #30d158;
+  --dah-warn: #ff9f0a;
+  --dah-bad: #ff453a;
+  --dah-idle: #636366;
+  --dah-shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 4px 18px rgba(0, 0, 0, 0.35);
+  color-scheme: dark;
+}
+body[data-ds-dark-theme] .dah-page:not([data-embedded="true"]) { background: #000; }
+body[data-ds-dark-theme] .dah-page:not([data-embedded="true"]) .dah-detail,
+body[data-ds-dark-theme] .dah-page:not([data-embedded="true"]) .dah-stat { background: #1c1c1e; }
 .dah-page *, .dah-page *::before, .dah-page *::after { box-sizing: border-box; }
 .dah-page button, .dah-page select, .dah-page input { font: inherit; color: inherit; }
 .dah-page input[type="checkbox"] { margin: 0; accent-color: var(--dah-accent); }
@@ -2624,8 +3095,8 @@ var AGENT_HUB_CSS = `
 
 /* ---------- buttons & selects ---------- */
 .dah-btn {
-  display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 38px; padding: 0 20px; border: 0; border-radius: 999px;
-  background: var(--dah-hover); font-size: 13.5px; font-weight: 500; cursor: pointer; white-space: nowrap;
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 38px; padding: 0 20px; border: 0; border-radius: 980px;
+  background: var(--dah-fill-2); font-size: 13.5px; font-weight: 500; cursor: pointer; white-space: nowrap;
   transition: background 0.15s, opacity 0.15s;
 }
 .dah-btn:hover:not(:disabled) { background: color-mix(in srgb, var(--dah-text) 10%, transparent); }
@@ -2668,7 +3139,7 @@ button.dah-stat:hover { background: var(--dah-hover); }
 .dah-stat[data-on="true"] .dah-stat-value { color: var(--dah-accent); }
 .dah-stat:focus-visible, .dah-state:focus-visible { outline: 2px solid var(--dah-accent); outline-offset: 2px; }
 .dah-stat-label { display: flex; align-items: center; gap: 6px; font-size: 12px; line-height: 16px; color: var(--dah-text-3); white-space: nowrap; }
-.dah-stat-value { font-family: var(--dah-mono); font-size: 28px; line-height: 36px; font-weight: 600; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dah-stat-value { font-size: 28px; line-height: 36px; font-weight: 600; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dah-stat-note { font-size: 12px; line-height: 16px; color: var(--dah-text-3); }
 .dah-states { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 8px; }
 .dah-state {
@@ -2788,6 +3259,7 @@ button.dah-chip:focus-visible { outline: 2px solid var(--dah-accent); outline-of
 /* three stat cells in one row */
 .dah-page[data-embedded="true"] .dah-overview { gap: 8px; }
 .dah-page[data-embedded="true"] .dah-summary { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.dah-page[data-embedded="true"] .dah-summary[data-cells="4"] { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
 .dah-page[data-embedded="true"] .dah-stat { padding: 10px 12px; border-radius: 14px; }
 .dah-page[data-embedded="true"] .dah-stat-label { overflow: hidden; text-overflow: ellipsis; }
 .dah-page[data-embedded="true"] .dah-stat-value { font-size: 17px; line-height: 26px; }
@@ -2914,7 +3386,7 @@ button.dah-chip:focus-visible { outline: 2px solid var(--dah-accent); outline-of
 .dah-page [data-tone="queued"] { --dah-tone: var(--dah-warn); }
 .dah-page [data-tone="claimed"] { --dah-tone: var(--dah-accent); }
 .dah-btn[data-tone="primary"] { color: #fff; background: var(--dah-accent); }
-.dah-btn[data-tone="primary"]:hover:not(:disabled) { background: color-mix(in srgb, var(--dah-accent) 86%, #000); }
+.dah-btn[data-tone="primary"]:hover:not(:disabled) { background: var(--dah-accent-hover); }
 .dah-answer { padding: 14px 16px; border-radius: 16px; background: color-mix(in srgb, var(--dah-warn) 10%, var(--dah-base)); }
 .dah-answer .dah-text b { margin-right: 6px; }
 .dah-input {
@@ -2931,6 +3403,73 @@ button.dah-chip:focus-visible { outline: 2px solid var(--dah-accent); outline-of
 .dah-table tbody tr[data-total="true"] > td { border-top: 1px solid color-mix(in srgb, var(--dah-text) 10%, transparent); font-weight: 500; }
 @media (prefers-reduced-motion: reduce) {
   .dah-input { transition: none; }
+}
+/* ---------- \u9700\u8981\u4F60\u5904\u7406, search, switch, inline actions (apple style) ---------- */
+.dah-btn[data-kind="plain"] { background: transparent; color: var(--dah-accent); }
+.dah-btn[data-kind="plain"]:hover:not(:disabled) { background: var(--dah-accent-soft); }
+.dah-count[data-tone="pending"] { background: color-mix(in srgb, var(--dah-warn) 16%, transparent); color: var(--dah-warn); font-weight: 600; }
+.dah-stat[data-tone="pending"] { background: color-mix(in srgb, var(--dah-warn) 12%, var(--dah-base)); }
+.dah-stat[data-tone="pending"] .dah-stat-value { color: var(--dah-warn); }
+.dah-stat[data-tone="running"] .dah-stat-value { color: var(--dah-accent); }
+.dah-need-card {
+  display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 12px 14px; border-radius: 18px;
+  background: var(--dah-base); box-shadow: var(--dah-shadow); scroll-margin-top: 8px;
+}
+.dah-need-card[data-empty="true"] { display: flex; flex-direction: row; align-items: center; gap: 8px; padding: 10px 14px; box-shadow: none; background: var(--dah-fill); font-size: 13px; color: var(--dah-text-2); }
+body[data-ds-dark-theme] .dah-need-card:not([data-empty="true"]) { background: var(--dah-fill); box-shadow: none; }
+.dah-ok-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--dah-ok); }
+.dah-need-head { display: flex; align-items: center; gap: 8px; min-height: 30px; }
+.dah-need-title { font-size: 15px; line-height: 20px; font-weight: 600; white-space: nowrap; }
+.dah-need-card .dah-list { margin: 0 -8px; }
+.dah-need + .dah-need { border-top: 1px solid var(--dah-line); padding-top: 4px; }
+.dah-need-note {
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; margin-top: 2px;
+  font-size: 13px; line-height: 19px; color: var(--dah-text); overflow-wrap: anywhere;
+}
+.dah-need-note[data-tone="failed"] { color: var(--dah-bad); font-size: 12.5px; }
+.dah-need-body { padding: 0 8px 6px; }
+.dah-inline-answer .dah-input { min-height: 56px; }
+.dah-inline-answer .dah-row-actions { margin-top: 6px; }
+.dah-done { font-size: 12.5px; line-height: 20px; color: var(--dah-ok); font-weight: 500; }
+.dah-confirm { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12.5px; }
+.dah-detail-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: -8px; }
+.dah-more {
+  align-self: flex-start; display: inline-flex; align-items: center; gap: 4px; height: 28px; margin-left: -8px; padding: 0 10px;
+  border: 0; border-radius: 980px; background: transparent; color: var(--dah-accent); font-size: 12.5px; cursor: pointer;
+}
+.dah-more:hover { background: var(--dah-accent-soft); }
+.dah-more .dah-caret { width: 14px; height: 14px; transition: transform 0.15s; }
+.dah-more[aria-expanded="true"] .dah-caret { transform: rotate(90deg); }
+.dah-search { position: relative; display: flex; align-items: center; min-width: 0; }
+.dah-search-icon { position: absolute; left: 11px; color: var(--dah-text-3); pointer-events: none; }
+.dah-search-input {
+  flex: 1 1 auto; min-width: 0; height: 34px; padding: 0 64px 0 32px; border: 0; border-radius: 10px; background: var(--dah-fill-2);
+  color: var(--dah-text); font-size: 13.5px; outline: none; -webkit-appearance: none; appearance: none;
+}
+.dah-search-input::placeholder { color: var(--dah-text-3); }
+.dah-search-input::-webkit-search-cancel-button { display: none; }
+.dah-search-found { position: absolute; right: 32px; font-size: 11.5px; color: var(--dah-text-3); white-space: nowrap; pointer-events: none; }
+.dah-search-clear {
+  position: absolute; right: 6px; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 50%;
+  background: var(--dah-idle); color: var(--dah-base); font-size: 13px; line-height: 20px; cursor: pointer;
+}
+.dah-switch { display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--dah-text-2); cursor: pointer; user-select: none; white-space: nowrap; }
+.dah-switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.dah-switch-track { position: relative; flex: none; width: 34px; height: 20px; border-radius: 980px; background: var(--dah-fill-2); transition: background 0.2s; }
+.dah-switch-track::after {
+  content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25); transition: transform 0.2s;
+}
+.dah-switch input:checked + .dah-switch-track { background: var(--dah-ok); }
+.dah-switch input:checked + .dah-switch-track::after { transform: translateX(14px); }
+.dah-switch input:focus-visible + .dah-switch-track { box-shadow: 0 0 0 4px var(--dah-ring); }
+.dah-updated[data-live="true"]::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 6px; border-radius: 50%; background: var(--dah-ok); vertical-align: 1px; }
+.dah-page[data-embedded="true"] .dah-detail { background: var(--dah-fill); }
+.dah-page[data-embedded="true"] .dah-stat { padding: 10px 10px; }
+.dah-page[data-embedded="true"] .dah-stat-label { font-size: 11.5px; gap: 5px; }
+.dah-page :focus-visible { outline: none !important; box-shadow: 0 0 0 4px var(--dah-ring) !important; }
+@media (prefers-reduced-motion: reduce) {
+  .dah-switch-track, .dah-switch-track::after, .dah-more .dah-caret { transition: none; }
 }
 `;
 function installStyles() {

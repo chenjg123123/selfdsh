@@ -1,11 +1,11 @@
 /**
- * Page stylesheet, DeepSeek style (docs/UI-STYLE.md): one accent (#4d6bfe),
- * rounded surfaces, separation by tone and spacing instead of borders or grid
- * lines. Delivered as text and installed with a runtime `<style>` tag (the Web
+ * Page stylesheet, apple.com style: white surfaces on light grey tiles, one
+ * blue accent, pill buttons, soft focus rings, the system font. Two complete
+ * palettes: light by default, dark when the shell sets
+ * `body[data-ds-dark-theme]` (the same switch the shell and the fileshare page
+ * use). Delivered as text and installed with a runtime `<style>` tag (the Web
  * bundle is compiled outside Vite's graph, so a CSS import has no loader).
- * Colours come only from the shell's `--dsw-alias-*` tokens with the
- * light-theme values as fallbacks, so the dark theme follows the shell. Every
- * class carries the `dah-` prefix.
+ * Every class carries the `dah-` prefix.
  */
 
 const STYLE_KEY = 'dsh-client-ui-agent-hub/AgentHubPage.css'
@@ -13,32 +13,59 @@ const STYLE_KEY = 'dsh-client-ui-agent-hub/AgentHubPage.css'
 /** Stylesheet text. */
 export const AGENT_HUB_CSS = `
 .dah-page {
-  --dah-accent: #4d6bfe;
-  --dah-accent-soft: color-mix(in srgb, var(--dah-accent) 11%, transparent);
-  --dah-text: var(--dsw-alias-label-primary, #0f1115);
-  --dah-text-2: var(--dsw-alias-label-secondary, #61666b);
-  --dah-text-3: var(--dsw-alias-label-tertiary, #81858c);
-  --dah-line: var(--dsw-alias-border-l, #e1e5ee);
-  --dah-base: var(--dsw-alias-bg-base, #fff);
-  --dah-fill: var(--dsw-alias-bg-layer-1, #f9fafb);
-  --dah-fill-2: var(--dsw-alias-bg-layer-2, #f5f7fa);
-  --dah-hover: var(--dsw-alias-interactive-bg-hover, rgba(15, 17, 21, 0.05));
-  --dah-ok: var(--dsw-alias-state-success-primary, #22c55e);
-  --dah-warn: var(--dsw-alias-state-warn-primary, #f59e0b);
-  --dah-bad: var(--dsw-alias-state-error-primary, #ec1313);
-  --dah-idle: var(--dsw-alias-state-idle-primary, #d4d4d4);
+  --dah-accent: #0071e3;
+  --dah-accent-hover: #0077ed;
+  --dah-accent-soft: rgba(0, 113, 227, 0.1);
+  --dah-ring: rgba(0, 113, 227, 0.35);
+  --dah-text: #1d1d1f;
+  --dah-text-2: #6e6e73;
+  --dah-text-3: #86868b;
+  --dah-line: rgba(0, 0, 0, 0.08);
+  --dah-base: #ffffff;
+  --dah-fill: #f5f5f7;
+  --dah-fill-2: rgba(120, 120, 128, 0.12);
+  --dah-hover: rgba(0, 0, 0, 0.045);
+  --dah-ok: #34c759;
+  --dah-warn: #ff9500;
+  --dah-bad: #ff3b30;
+  --dah-idle: #aeaeb2;
+  --dah-shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 4px 18px rgba(0, 0, 0, 0.05);
   --dah-mono: var(--dsh-mono, ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace);
+  color-scheme: light;
   height: 100%;
   min-height: 0;
   overflow-y: auto;
   background: var(--dah-base);
   color: var(--dah-text);
-  font-family: var(--dsh-font, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
   font-size: 14px;
   line-height: 22px;
   container-type: inline-size;
   -webkit-font-smoothing: antialiased;
 }
+body[data-ds-dark-theme] .dah-page {
+  --dah-accent: #2997ff;
+  --dah-accent-hover: #47a6ff;
+  --dah-accent-soft: rgba(41, 151, 255, 0.16);
+  --dah-ring: rgba(41, 151, 255, 0.4);
+  --dah-text: #f5f5f7;
+  --dah-text-2: #a1a1a6;
+  --dah-text-3: #86868b;
+  --dah-line: rgba(255, 255, 255, 0.1);
+  --dah-base: #1c1c1e;
+  --dah-fill: #2c2c2e;
+  --dah-fill-2: rgba(118, 118, 128, 0.24);
+  --dah-hover: rgba(255, 255, 255, 0.07);
+  --dah-ok: #30d158;
+  --dah-warn: #ff9f0a;
+  --dah-bad: #ff453a;
+  --dah-idle: #636366;
+  --dah-shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 4px 18px rgba(0, 0, 0, 0.35);
+  color-scheme: dark;
+}
+body[data-ds-dark-theme] .dah-page:not([data-embedded="true"]) { background: #000; }
+body[data-ds-dark-theme] .dah-page:not([data-embedded="true"]) .dah-detail,
+body[data-ds-dark-theme] .dah-page:not([data-embedded="true"]) .dah-stat { background: #1c1c1e; }
 .dah-page *, .dah-page *::before, .dah-page *::after { box-sizing: border-box; }
 .dah-page button, .dah-page select, .dah-page input { font: inherit; color: inherit; }
 .dah-page input[type="checkbox"] { margin: 0; accent-color: var(--dah-accent); }
@@ -63,8 +90,8 @@ export const AGENT_HUB_CSS = `
 
 /* ---------- buttons & selects ---------- */
 .dah-btn {
-  display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 38px; padding: 0 20px; border: 0; border-radius: 999px;
-  background: var(--dah-hover); font-size: 13.5px; font-weight: 500; cursor: pointer; white-space: nowrap;
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 38px; padding: 0 20px; border: 0; border-radius: 980px;
+  background: var(--dah-fill-2); font-size: 13.5px; font-weight: 500; cursor: pointer; white-space: nowrap;
   transition: background 0.15s, opacity 0.15s;
 }
 .dah-btn:hover:not(:disabled) { background: color-mix(in srgb, var(--dah-text) 10%, transparent); }
@@ -107,7 +134,7 @@ button.dah-stat:hover { background: var(--dah-hover); }
 .dah-stat[data-on="true"] .dah-stat-value { color: var(--dah-accent); }
 .dah-stat:focus-visible, .dah-state:focus-visible { outline: 2px solid var(--dah-accent); outline-offset: 2px; }
 .dah-stat-label { display: flex; align-items: center; gap: 6px; font-size: 12px; line-height: 16px; color: var(--dah-text-3); white-space: nowrap; }
-.dah-stat-value { font-family: var(--dah-mono); font-size: 28px; line-height: 36px; font-weight: 600; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dah-stat-value { font-size: 28px; line-height: 36px; font-weight: 600; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dah-stat-note { font-size: 12px; line-height: 16px; color: var(--dah-text-3); }
 .dah-states { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 8px; }
 .dah-state {
@@ -227,6 +254,7 @@ button.dah-chip:focus-visible { outline: 2px solid var(--dah-accent); outline-of
 /* three stat cells in one row */
 .dah-page[data-embedded="true"] .dah-overview { gap: 8px; }
 .dah-page[data-embedded="true"] .dah-summary { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.dah-page[data-embedded="true"] .dah-summary[data-cells="4"] { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
 .dah-page[data-embedded="true"] .dah-stat { padding: 10px 12px; border-radius: 14px; }
 .dah-page[data-embedded="true"] .dah-stat-label { overflow: hidden; text-overflow: ellipsis; }
 .dah-page[data-embedded="true"] .dah-stat-value { font-size: 17px; line-height: 26px; }
@@ -353,7 +381,7 @@ button.dah-chip:focus-visible { outline: 2px solid var(--dah-accent); outline-of
 .dah-page [data-tone="queued"] { --dah-tone: var(--dah-warn); }
 .dah-page [data-tone="claimed"] { --dah-tone: var(--dah-accent); }
 .dah-btn[data-tone="primary"] { color: #fff; background: var(--dah-accent); }
-.dah-btn[data-tone="primary"]:hover:not(:disabled) { background: color-mix(in srgb, var(--dah-accent) 86%, #000); }
+.dah-btn[data-tone="primary"]:hover:not(:disabled) { background: var(--dah-accent-hover); }
 .dah-answer { padding: 14px 16px; border-radius: 16px; background: color-mix(in srgb, var(--dah-warn) 10%, var(--dah-base)); }
 .dah-answer .dah-text b { margin-right: 6px; }
 .dah-input {
@@ -370,6 +398,73 @@ button.dah-chip:focus-visible { outline: 2px solid var(--dah-accent); outline-of
 .dah-table tbody tr[data-total="true"] > td { border-top: 1px solid color-mix(in srgb, var(--dah-text) 10%, transparent); font-weight: 500; }
 @media (prefers-reduced-motion: reduce) {
   .dah-input { transition: none; }
+}
+/* ---------- 需要你处理, search, switch, inline actions (apple style) ---------- */
+.dah-btn[data-kind="plain"] { background: transparent; color: var(--dah-accent); }
+.dah-btn[data-kind="plain"]:hover:not(:disabled) { background: var(--dah-accent-soft); }
+.dah-count[data-tone="pending"] { background: color-mix(in srgb, var(--dah-warn) 16%, transparent); color: var(--dah-warn); font-weight: 600; }
+.dah-stat[data-tone="pending"] { background: color-mix(in srgb, var(--dah-warn) 12%, var(--dah-base)); }
+.dah-stat[data-tone="pending"] .dah-stat-value { color: var(--dah-warn); }
+.dah-stat[data-tone="running"] .dah-stat-value { color: var(--dah-accent); }
+.dah-need-card {
+  display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 12px 14px; border-radius: 18px;
+  background: var(--dah-base); box-shadow: var(--dah-shadow); scroll-margin-top: 8px;
+}
+.dah-need-card[data-empty="true"] { display: flex; flex-direction: row; align-items: center; gap: 8px; padding: 10px 14px; box-shadow: none; background: var(--dah-fill); font-size: 13px; color: var(--dah-text-2); }
+body[data-ds-dark-theme] .dah-need-card:not([data-empty="true"]) { background: var(--dah-fill); box-shadow: none; }
+.dah-ok-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--dah-ok); }
+.dah-need-head { display: flex; align-items: center; gap: 8px; min-height: 30px; }
+.dah-need-title { font-size: 15px; line-height: 20px; font-weight: 600; white-space: nowrap; }
+.dah-need-card .dah-list { margin: 0 -8px; }
+.dah-need + .dah-need { border-top: 1px solid var(--dah-line); padding-top: 4px; }
+.dah-need-note {
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; margin-top: 2px;
+  font-size: 13px; line-height: 19px; color: var(--dah-text); overflow-wrap: anywhere;
+}
+.dah-need-note[data-tone="failed"] { color: var(--dah-bad); font-size: 12.5px; }
+.dah-need-body { padding: 0 8px 6px; }
+.dah-inline-answer .dah-input { min-height: 56px; }
+.dah-inline-answer .dah-row-actions { margin-top: 6px; }
+.dah-done { font-size: 12.5px; line-height: 20px; color: var(--dah-ok); font-weight: 500; }
+.dah-confirm { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12.5px; }
+.dah-detail-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: -8px; }
+.dah-more {
+  align-self: flex-start; display: inline-flex; align-items: center; gap: 4px; height: 28px; margin-left: -8px; padding: 0 10px;
+  border: 0; border-radius: 980px; background: transparent; color: var(--dah-accent); font-size: 12.5px; cursor: pointer;
+}
+.dah-more:hover { background: var(--dah-accent-soft); }
+.dah-more .dah-caret { width: 14px; height: 14px; transition: transform 0.15s; }
+.dah-more[aria-expanded="true"] .dah-caret { transform: rotate(90deg); }
+.dah-search { position: relative; display: flex; align-items: center; min-width: 0; }
+.dah-search-icon { position: absolute; left: 11px; color: var(--dah-text-3); pointer-events: none; }
+.dah-search-input {
+  flex: 1 1 auto; min-width: 0; height: 34px; padding: 0 64px 0 32px; border: 0; border-radius: 10px; background: var(--dah-fill-2);
+  color: var(--dah-text); font-size: 13.5px; outline: none; -webkit-appearance: none; appearance: none;
+}
+.dah-search-input::placeholder { color: var(--dah-text-3); }
+.dah-search-input::-webkit-search-cancel-button { display: none; }
+.dah-search-found { position: absolute; right: 32px; font-size: 11.5px; color: var(--dah-text-3); white-space: nowrap; pointer-events: none; }
+.dah-search-clear {
+  position: absolute; right: 6px; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 50%;
+  background: var(--dah-idle); color: var(--dah-base); font-size: 13px; line-height: 20px; cursor: pointer;
+}
+.dah-switch { display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--dah-text-2); cursor: pointer; user-select: none; white-space: nowrap; }
+.dah-switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.dah-switch-track { position: relative; flex: none; width: 34px; height: 20px; border-radius: 980px; background: var(--dah-fill-2); transition: background 0.2s; }
+.dah-switch-track::after {
+  content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25); transition: transform 0.2s;
+}
+.dah-switch input:checked + .dah-switch-track { background: var(--dah-ok); }
+.dah-switch input:checked + .dah-switch-track::after { transform: translateX(14px); }
+.dah-switch input:focus-visible + .dah-switch-track { box-shadow: 0 0 0 4px var(--dah-ring); }
+.dah-updated[data-live="true"]::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 6px; border-radius: 50%; background: var(--dah-ok); vertical-align: 1px; }
+.dah-page[data-embedded="true"] .dah-detail { background: var(--dah-fill); }
+.dah-page[data-embedded="true"] .dah-stat { padding: 10px 10px; }
+.dah-page[data-embedded="true"] .dah-stat-label { font-size: 11.5px; gap: 5px; }
+.dah-page :focus-visible { outline: none !important; box-shadow: 0 0 0 4px var(--dah-ring) !important; }
+@media (prefers-reduced-motion: reduce) {
+  .dah-switch-track, .dah-switch-track::after, .dah-more .dah-caret { transition: none; }
 }
 `
 

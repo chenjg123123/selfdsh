@@ -3,9 +3,9 @@
  * read-only admin routes (`/api/agent-hub/admin/*`).
  *
  * `credentials: 'same-origin'` carries the Web shell's session cookie. The panel
- * reads with GET; its one write is {@link ackTask} (put a failed task away).
- * It cannot dispatch, approve or cancel anything — control stays with DSH (the
- * model tools).
+ * reads with GET; its writes are small and about one task: put it away
+ * ({@link ackTask}), cancel it, send it round again ({@link retryTask}) and answer
+ * its question. It cannot dispatch or approve — that stays with DSH (the model tools).
  */
 
 import type { AgentsDoc, MetricsDoc, Overview, RequestsDoc, SessionDoc, TaskDoc, TaskFilter, TaskRow, TasksDoc, TimelineDoc } from './contract.ts'
@@ -106,6 +106,16 @@ export function fetchSession(taskId: string, after = 0, limit = 200): Promise<Se
 /** Stop a task that is still open (only the DSH that created it may); it moves to 已结束. */
 export async function cancelTask(taskId: string): Promise<TaskRow> {
   const body = await send<{ task: TaskRow }>(`${ADMIN_BASE}/cancel`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ task_id: taskId }),
+  })
+  return body.task
+}
+
+/** Send a failed / dead / cancelled task round again (only the DSH that created it may). */
+export async function retryTask(taskId: string): Promise<TaskRow> {
+  const body = await send<{ task: TaskRow }>(`${ADMIN_BASE}/retry`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ task_id: taskId }),

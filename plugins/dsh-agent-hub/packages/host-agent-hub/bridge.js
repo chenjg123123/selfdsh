@@ -428,6 +428,22 @@ export function createRoutes({ client, logger, profile }) {
       sendJson(res, 200, { task: adminTaskRow(await client.cancel(id, '在调度台上取消')) })
     }),
   })
+  // Send a failed / dead / cancelled task round again (same target, attempts reset).
+  // The hub lets only the creator retry, so a task another DSH sent is refused there.
+  adminRoutes.push({
+    kind: 'exact',
+    path: `${ADMIN_BASE}/retry`,
+    handler: guard(logger, 'admin-retry', redact, async (req, res) => {
+      if (req.method !== 'POST') throw new HubError(405, 'method-not-allowed', 'use POST')
+      if (!String(req.headers?.['content-type'] ?? '').toLowerCase().startsWith('application/json')) {
+        throw new HubError(415, 'unsupported-media-type', 'send application/json')
+      }
+      const body = await readJsonBody(req)
+      const id = typeof body?.task_id === 'string' ? body.task_id.trim() : ''
+      if (!TASK_ID_RE.test(id)) throw new HubError(400, 'bad-request', 'task_id is required')
+      sendJson(res, 200, { task: adminTaskRow(await client.retry(id)) })
+    }),
+  })
   // The answer box: the user answers a worker's question; it goes back to that worker.
   adminRoutes.push({
     kind: 'exact',
