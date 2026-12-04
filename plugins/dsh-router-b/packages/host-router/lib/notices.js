@@ -45,6 +45,13 @@ const DONE_RE = /^「[^」]*」(?:（[^）]*）)? (?:完成|已取消)|^任务 \
 export function closesSubject(line) {
     return !ASK_RE.test(line) && DONE_RE.test(line);
 }
+/**
+ * Whether a notice line reports a finished task (done or cancelled). Such a line is the
+ * news the user is waiting for, so it is never folded away and does not wait out the gap.
+ */
+export function isDoneLine(line) {
+    return closesSubject(line);
+}
 /** Whether a notice line waits on the human. */
 export function isAskLine(line) {
     return ASK_RE.test(line);
@@ -54,7 +61,7 @@ export function isAskLine(line) {
  * order their subjects last changed; at most `max` lines, with a note on how many were folded.
  * A line that waits on the human ({@link isAskLine}) is kept beside later progress about the
  * same subject; only a newer question or the subject finishing replaces it. Questions are
- * never folded away.
+ * never folded away; finished-task lines are folded only after all plain progress is.
  */
 export function mergeNoticeLines(older, newer, max = 12) {
     const bySubject = new Map();
@@ -70,16 +77,23 @@ export function mergeNoticeLines(older, newer, max = 12) {
     const entries = [...bySubject.entries()];
     if (entries.length <= max)
         return entries.map(([, line]) => line);
+    // Questions always stay. The rest of the room goes to finished-task lines first (the
+    // news the user waits for), then to plain progress, the newest of each first.
     const asks = entries.filter(([key]) => key.startsWith('ask:')).length;
-    const room = Math.max(0, max - asks);
-    let others = entries.length - asks;
-    const kept = [];
-    for (const [key, line] of entries) {
-        if (key.startsWith('ask:'))
-            kept.push(line);
-        else if (others-- <= room)
-            kept.push(line);
-    }
+    let room = Math.max(0, max - asks);
+    const keep = new Set();
+    const pick = (want) => {
+        for (let index = entries.length - 1; index >= 0 && room > 0; index--) {
+            const [key, line] = entries[index];
+            if (key.startsWith('ask:') || keep.has(index) || !want(line))
+                continue;
+            keep.add(index);
+            room--;
+        }
+    };
+    pick(isDoneLine);
+    pick(() => true);
+    const kept = entries.filter(([key], index) => key.startsWith('ask:') || keep.has(index)).map(([, line]) => line);
     return [`（另有 ${String(entries.length - kept.length)} 条较早的提醒已合并）`, ...kept];
 }
 /** Closing line of a notice that carries questions: what the 聊天对话 has to do with them. */

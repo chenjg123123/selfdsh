@@ -337,6 +337,10 @@ export async function buildSnapshot(deps, filter = {}) {
         tasks: views,
         ...deps.progress === undefined ? {} : { groups: deps.progress() },
         ...deps.notices === undefined ? {} : { notices: deps.notices() },
+        ...(() => {
+            const goals = deps.goals?.();
+            return goals === undefined ? {} : { goals };
+        })(),
     };
 }
 //# sourceMappingURL=snapshot.js.map

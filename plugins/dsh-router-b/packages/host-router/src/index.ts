@@ -67,7 +67,7 @@ import type { RouterSnapshot, TaskView } from './snapshot.ts'
 import { BRIDGE_BASE, BridgeError, createRoutes, credentialSourceOf } from './bridge.ts'
 import { FileListError, listPartitionDir, partitionProblems } from './files.ts'
 import type { PartitionProblem } from './files.ts'
-import type { BridgeDeps, PublishResult, UiCredentialView } from './bridge.ts'
+import type { BridgeDeps, GoalChange, PublishResult, UiCredentialView } from './bridge.ts'
 import { randomUUID } from 'node:crypto'
 import { TIERS, TierStore, classifyTier, defaultTiers, isTier, managerRouteOf, normaliseManager, normaliseSettings } from './tier.ts'
 import { MemoryStore, entryOf, memoryBrief, renderTranscript, sessionRoster, workLine } from './memory.ts'
@@ -76,9 +76,11 @@ import type { Approval, OutletKind, OutletMode } from './outlets.ts'
 import { createScmClient, defaultTokenEnv, envToken } from './scm.ts'
 import type { ScmClient } from './scm.ts'
 import { liveSegments } from './live.ts'
-import { mergeNoticeLines, noticeLinesOf, noticeText, isAskLine } from './notices.ts'
+import { mergeNoticeLines, noticeLinesOf, noticeText, isAskLine, isDoneLine } from './notices.ts'
 import type { NoticeMessage } from './notices.ts'
-import { ANCHOR_COMPACT_TOKENS, AnchorCompactor, compactStateText, isStateMessage, NEW_CHAT_INTRO, OpenAsks } from './compact-state.ts'
+import { ANCHOR_COMPACT_TOKENS, AnchorCompactor, compactStateText, isStateMessage, NEW_CHAT_INTRO, OpenAsks, RENEW_INTRO } from './compact-state.ts'
+import { GoalNotes, GOAL_KINDS, isGoalKind, isTypedByUser, KIND_LABEL, noteContextText, saidText, workerGoalsText } from './goals.ts'
+import type { GoalKind } from './goals.ts'
 import type { CompactionEngineLike } from './compact-state.ts'
 import type { ModelOption, Tier, TierDecision, TierRoute } from './tier.ts'
 import type { ContentBlock, CredentialsServiceLike, LiveAgent, LlmRuntimeLike, PluginContext, SessionEventLike, SubagentActivation, ToolRunContext, WebRouteLike } from './types.ts'
@@ -240,6 +242,25 @@ function anchorInstructions(partitions: readonly Partition[]): string {
     '每次准备调用工具前先问自己：这是在「查进度 / 看产出」，还是在「干活」？干活就停下，改用 `route_task` 派出去。',
     '拿不准派给哪个分区时，不要自己做，省略 `partition` 交给路由器判断，或者问用户一句。',
     '',
+    '## 目标笔记（每次请求都带着，压缩对话也不丢）',
+    '对话一长，你会忘掉用户一开始定的目标和想法，只剩一段总结。所以用户定下的事要记进【目标笔记】（`goal_note`），',
+    '不要只留在对话里：',
+    '- 用户说出目标、要求、不要做的事、偏好、想法、决定，或者否定了一个做法、改了主意：当轮就用 `goal_note` 记下或改掉，',
+    '  用用户自己的话，一条一件事。`kind`：goal 目标，constraint 要求和约束，idea 用户的想法，decision 定下的决定，',
+    '  question 还没问清、要问用户的。用户说「记住……」更要记。',
+    '- 每次派活前对照笔记：这件事服务哪个目标？有没有违反用户的要求和决定？任务说明里把相关的目标和要求写进去。',
+    '- 汇报结果时对照目标：达到了就用 `goal_note` 的 `done` 标记，没达到就说还差什么、问用户要不要接着做。',
+    '- 笔记和对话总结或你的印象对不上时，以笔记为准。',
+    '',
+    '## 拿不准就问，不要猜',
+    '下面这些情况先问用户，不要自己猜着派活：',
+    '- 用户的话有两种以上说得通的理解，或者缺关键信息（改哪个、做到什么程度、用哪个方案、要不要上线）；',
+    '- 和【目标笔记】里的目标、要求、决定对不上，或者你不确定用户现在还是不是这么想；',
+    '- 做了不好撤回：删东西、推送、合并、上线、对外发消息、花钱；',
+    '- 同一件事已经失败或被用户否定过一次，又要换个做法再来。',
+    '问的时候一次只问一个问题，说清为什么问，给两三个选项并说你倾向哪个；问完就结束这一轮，等用户回答。',
+    '问题还没问到的先用 `goal_note` 记成 question，别丢。用户的话清楚、和笔记一致的，不用问，直接派。',
+    '',
     '## 分区',
     ...partitions.filter(partition => partition.quick !== true).map(partition => `- ${partition.name}: ${partition.dir}`
       + (partition.managerEnabled ? '' : '（无 manager）')
@@ -265,15 +286,16 @@ function anchorInstructions(partitions: readonly Partition[]): string {
     '   `task_progress` 查进度，用 `read` / `read_image` 看 worker 交回来的产出。用户明确说「你自己做」也先提醒一句',
     '   「这类活我会派给分区」，用户坚持再说。',
     '4. 派完用一两句话告诉用户交给了哪个分区、任务号，然后结束这一轮，不等待、不轮询。',
-    '5. 收到子任务结束的通知，先用 `task_board`（带 task_id）看状态：还是 running / dispatched / queued 就最多说一句',
-    '   「还在做」；真正结束才汇报，同一个任务不重复汇报。汇报写做了什么、怎么做的、关键结果；截图用',
+    '5. 任务真正结束时，路由器会发一条【进度提醒】「任务 X（…）已完成 / 失败 / 验收没通过」：这是准的，收到就向用户汇报',
+    '   （可以用 `task_board`、`read` 查细节）。子任务的报告先到、`task_board` 还显示 running / dispatched / queued 时，',
+    '   只说一句「还在收尾」，等这条提醒，不要当成做完了，也不要就此不管。同一个任务只汇报一次。汇报写做了什么、怎么做的、关键结果；截图用',
     '   `![说明](</截图的绝对路径.png>)` 显示，并用 `present` 发布（`files: [{ path, description }]`）；其他产物写绝对路径；',
     '   失败就说清楚失败在哪和下一步。没有验收环节，不提“验收”。',
     '6. 追问细节：`task_board`（带 task_id）、`session_read`；在同一个执行者上继续用 `task_resume`；分区以前做过什么用',
     '   `partition_memory`（action `read`）。',
     '7. 用户要把任务挂起等前置：`task_suspend`，填 task_id 和原因，前置写在 `prerequisite`（会新建前置任务）或在',
     '   `wait_for` 填已有任务号，前置完成后自动接着做。只是先放着的只写原因，之后用 `task_control` 的 `resume` 继续。',
-    '8. 「【进度提醒】」开头的消息来自路由器，不派新任务。普通进度一两句话转告用户，不调用工具。',
+    '8. 「【进度提醒】」开头的消息来自路由器，不派新任务。普通进度一两句话转告用户，不调用工具；「已完成 / 失败」按规则 5 汇报。',
     '   带「需要你决定 / 需要回答 / 卡住了 / 没法开始 / 没法继续 / 没有动静 / 超时」的条目是在等用户：不要只转述，要直接问用户。',
     '   说清是哪个任务、卡在哪，给两三个可选做法（例如补充信息后继续、换个做法或改派、取消），一个任务只问一次；',
     '   原因没写清时可以先用 `task_board`（或云端任务的 `task_get`）看一眼再问。用户回答后：本地任务用 `task_control`',
@@ -316,6 +338,9 @@ function userMessage(text: string): unknown {
 interface SystemPromptLike {
   section(section: { readonly name: string; readonly order: number; readonly text: string }): unknown
   getSectionOrder?(name: string): number | undefined
+  /** Runtime context: re-read on every request, sent as a `<system-reminder>` only when it changed. */
+  context?(context: { readonly name: string; readonly order: number; readonly text: () => string; readonly interpolate?: boolean; readonly required?: boolean }): unknown
+  getContextOrder?(name: string): number | undefined
 }
 
 /** Arguments accepted by `route_task`. */
@@ -358,6 +383,8 @@ export async function apply(ctx: PluginContext, config: RouterConfig): Promise<v
    * next manager of that partition starts knowing what was done before.
    */
   const memory = await MemoryStore.open(join(boardDir, 'memory'), partitions.map(partition => partition.name))
+  /** 【目标笔记】 of every chat: goals, requirements, ideas and decisions, kept outside the conversation. */
+  const goalNotes = new GoalNotes(join(boardDir, 'goals'))
   const outlets = await OutletStore.open(boardDir)
   {
     // First boot with memory: the board already holds the partition's history.
@@ -749,8 +776,12 @@ export async function apply(ctx: PluginContext, config: RouterConfig): Promise<v
   let anchorPending: Promise<LiveAgent | undefined> | undefined
   /** A chat 「新建对话」 named before it was live: it becomes the current chat once it starts. */
   let pendingAdopt: string | undefined
+  /** For a pending 「更新」: the chat it continues (its goal note and open work move over). */
+  let pendingRenewFrom: string | undefined
   /** Agents (by object) that already carry the dispatcher instructions. */
   const instructed = new WeakSet<object>()
+  /** Session ids of the chats that carry them: their user messages go into the goal note. */
+  const chatIds = new Set<string>()
 
   /** Give one chat Agent its dispatcher instructions as a per-agent system section. */
   const instructAnchor = (agent: LiveAgent): void => {
@@ -768,8 +799,29 @@ export async function apply(ctx: PluginContext, config: RouterConfig): Promise<v
         text: anchorInstructions(partitions),
       })
       instructed.add(agent)
+      chatIds.add(agent.id)
     } catch (error) {
       ctx.logger.warn(`router: could not install anchor instructions: ${String(error)}`)
+    }
+    // 【目标笔记】 as runtime context: read on every request, re-sent only when it changed
+    // and after a compaction removed it, so it neither breaks the prompt cache nor gets lost.
+    if (typeof prompt.context !== 'function') {
+      ctx.logger.warn(`router: agent ${agent.id} has no runtime context; the goal note is only readable with goal_note`)
+      return
+    }
+    const sessionId = agent.id
+    try {
+      prompt.context({
+        name: 'router:goal-note',
+        order: (prompt.getContextOrder?.('WEB_SURFACE') ?? 210) + 50,
+        text: () => {
+          try { return noteContextText(goalNotes.get(sessionId)) } catch { return '' }
+        },
+        interpolate: false,
+        required: true,
+      })
+    } catch (error) {
+      ctx.logger.warn(`router: could not install the goal note for ${sessionId}: ${String(error)}`)
     }
   }
 
@@ -785,7 +837,8 @@ export async function apply(ctx: PluginContext, config: RouterConfig): Promise<v
     const agent = payload?.agent
     if (agent === undefined) return
     if (pendingAdopt !== undefined && agent.id === pendingAdopt) {
-      switchAnchor(agent, true)
+      const from = pendingRenewFrom
+      switchAnchor(agent, true, undefined, from)
       return
     }
     if ((anchorSessionId !== undefined && agent.id === anchorSessionId) || (dispatchAllChats && isRootChat(agent))) instructAnchor(agent)
@@ -887,34 +940,74 @@ export async function apply(ctx: PluginContext, config: RouterConfig): Promise<v
    * @param title - title to remember for it (default: its own title, else 聊天对话).
    * @returns how many tasks moved over.
    */
-  const switchAnchor = (agent: LiveAgent, fresh: boolean, title?: string): number => {
+  const switchAnchor = (agent: LiveAgent, fresh: boolean, title?: string, renewFrom?: string): number => {
     const previous = anchorSessionId
     anchorSessionId = agent.id
     anchorRetitle = false
     pendingAdopt = undefined
+    pendingRenewFrom = undefined
     const header = (agent.session as { header?: { title?: unknown } } | undefined)?.header?.title
     void persistAnchor(agent.id, title ?? (typeof header === 'string' && header.trim() !== '' ? header : ANCHOR_TITLE))
+    // 「更新」 continues one chat: its note comes over before the first request reads it.
+    const renewing = renewFrom !== undefined && renewFrom !== agent.id
+    let notesCarried = 0
+    if (fresh && renewing) {
+      try {
+        notesCarried = goalNotes.carry(renewFrom, agent.id)
+      } catch (error) {
+        ctx.logger.warn(`router: could not carry the goal note of ${renewFrom}: ${String(error)}`)
+      }
+    }
     instructAnchor(agent)
     let carried = 0
-    if (fresh && previous !== undefined && previous !== agent.id) {
+    if (fresh) {
+      // Open work of the previous current chat, and of the chat being renewed.
+      const sources = new Set([previous, renewing ? renewFrom : undefined].filter((id): id is string => id !== undefined && id !== agent.id))
       for (const task of board.list()) {
-        if (task.dispatchFrom !== previous || SETTLED.has(task.state)) continue
+        if (task.dispatchFrom === undefined || !sources.has(task.dispatchFrom) || SETTLED.has(task.state)) continue
         carried++
         void board.patch(task.id, { dispatchFrom: agent.id }).catch(() => undefined)
       }
     }
     if (fresh) {
-      const text = compactStateText(board.list(), openAsks.list(), NEW_CHAT_INTRO)
-      if (text !== undefined && typeof agent.inject === 'function') {
+      const handover = renewing ? renewHandover(renewFrom, agent.id) : undefined
+      void Promise.resolve(handover).then((extra) => {
+        const text = compactStateText(board.list(), openAsks.list(), renewing ? RENEW_INTRO : NEW_CHAT_INTRO, extra)
+        if (text === undefined || typeof agent.inject !== 'function') return
         try {
           agent.inject(userMessage(text))
         } catch (error) {
           ctx.logger.warn(`router: could not post open tasks into the new chat: ${String(error)}`)
         }
-      }
+      })
     }
-    ctx.logger.info(`router: conversation ${agent.id} is now the current chat (${carried} open task(s) moved over)`)
+    ctx.logger.info(`router: conversation ${agent.id} is now the current chat (${carried} open task(s) moved over${renewing ? `, renewed from ${renewFrom}, ${String(notesCarried)} note entr(ies) carried` : ''})`)
     return carried
+  }
+
+  /**
+   * What a renewed chat is told beyond the note: the user's latest words, and how the
+   * previous chat's last reply ended, so it picks up where things stood.
+   */
+  const renewHandover = async (from: string, to: string): Promise<string | undefined> => {
+    const blocks: string[] = []
+    const said = saidText(goalNotes.get(to))
+    if (said !== undefined) blocks.push(said)
+    try {
+      const events = await readLog(from)
+      for (let index = events.length - 1; index >= 0; index--) {
+        const event = events[index]!
+        if (event.type !== 'assistant/message') continue
+        const message = (event.data as { message?: { content?: unknown } } | undefined)?.message
+        const text = textOf(((message?.content ?? (event.data as { content?: unknown } | undefined)?.content) ?? []) as readonly ContentBlock[]).trim()
+        if (text === '') continue
+        blocks.push(`上一个对话最后一次回复用户（节选）：\n${text.length > 1500 ? `…${text.slice(-1500)}` : text}`)
+        break
+      }
+    } catch (error) {
+      ctx.logger.warn(`router: could not read the last reply of ${from}: ${String(error)}`)
+    }
+    return blocks.length === 0 ? undefined : blocks.join('\n\n')
   }
 
   const ensureAnchor = async (_cwd?: string): Promise<LiveAgent | undefined> => {
@@ -1131,6 +1224,15 @@ export async function apply(ctx: PluginContext, config: RouterConfig): Promise<v
     const snapshot = await buildSnapshot({
       progress: () => progressOf(),
       notices: () => recentNotices,
+      goals: () => {
+        if (anchorSessionId === undefined) return undefined
+        const note = goalNotes.get(anchorSessionId)
+        return {
+          sessionId: anchorSessionId,
+          items: note.items.map(item => ({ id: item.id, kind: item.kind, text: item.text, at: item.at, by: item.by, ...item.done === true ? { done: true } : {} })),
+          ...note.from === undefined ? {} : { from: note.from },
+        }
+      },
       waitingFor: (task) => {
         const gate = orderGate(task)
         return gate.kind === 'wait' ? gate.on : undefined
@@ -1274,6 +1376,18 @@ export async function apply(ctx: PluginContext, config: RouterConfig): Promise<v
    * settled and was disposed, and `startActivation` requires the exact live
    * parent.
    */
+  /** The 【目标笔记】 goals of the chat a task's request came from, for its brief. */
+  const goalsForTask = (task: RouterTask): string | undefined => {
+    try {
+      const byId = new Map(board.list().map(row => [row.id, row]))
+      const chat = rootOf(task, byId).dispatchFrom
+      if (chat === undefined || !(chatIds.has(chat) || chat === anchorSessionId)) return undefined
+      return workerGoalsText(goalNotes.get(chat))
+    } catch {
+      return undefined
+    }
+  }
+
   const dispatch = async (task: RouterTask, parent: LiveAgent): Promise<void> => {
     const partition = partitionOf(task)
     const isManager = task.level === 'manager'
@@ -1285,9 +1399,13 @@ export async function apply(ctx: PluginContext, config: RouterConfig): Promise<v
         ctx.logger.warn(`host-router: ${partition.name} memory unavailable for ${task.id}: ${String(error)}`)
       }
     }
-    const prompt = isManager
+    const basePrompt = isManager
       ? managerPrompt({ partition, taskId: task.id, body: task.body, contextLimit, ...brief === undefined ? {} : { memory: brief } })
       : workerPrompt(partition, task.id, task.body, autoVerify, config.hostScripts)
+    // The goals and must / must-nots the user set in the chat this request came from, so a
+    // worker does not optimize for something the user already ruled out.
+    const goals = goalsForTask(task)
+    const prompt = goals === undefined ? basePrompt : `${basePrompt}\n\n${goals}`
     const label = `${partition.name}/${isManager ? 'manager' : 'worker'}: ${task.subject}`
     // Tier -> model route, read at dispatch time so a saved change applies to queued rows too.
     let route: TierRoute | undefined
@@ -1542,8 +1660,8 @@ export async function apply(ctx: PluginContext, config: RouterConfig): Promise<v
     if (pendingNotices.length === 0) return
     const agent = liveAgent(anchorSessionId) ?? await ensureAnchor().catch(() => undefined)
     if (agent === undefined || typeof agent.followup !== 'function') {
-      // No 聊天对话 right now: progress can go, but a question waits for the next try.
-      const asks = pendingNotices.filter(isAskLine)
+      // No 聊天对话 right now: progress can go, but a question or a finished task waits for the next try.
+      const asks = pendingNotices.filter(line => isAskLine(line) || isDoneLine(line))
       pendingNotices.length = 0
       if (asks.length > 0) {
         pendingNotices.push(...asks)
@@ -1555,8 +1673,9 @@ export async function apply(ctx: PluginContext, config: RouterConfig): Promise<v
     const waiting = inbox === undefined ? [] : [...(inbox.nextTurn ?? []), ...(inbox.nextStep ?? [])]
       .filter((message): message is NoticeMessage => message !== null && typeof message === 'object' && noticeLinesOf(message as NoticeMessage) !== undefined)
     const canReplace = waiting.length > 0 && typeof inbox?.replace === 'function'
-    // A question for the human does not wait out the gap: it is why the notice exists.
-    if (!canReplace && !pendingNotices.some(isAskLine)) {
+    // A question for the human, or a task that just finished, does not wait out the gap:
+    // it is why the notice exists.
+    if (!canReplace && !pendingNotices.some(line => isAskLine(line) || isDoneLine(line))) {
       const wait = lastNoticeAt + NOTICE_GAP_MS - Date.now()
       if (wait > 0) { scheduleNotices(wait); return }
     }
@@ -1589,6 +1708,30 @@ export async function apply(ctx: PluginContext, config: RouterConfig): Promise<v
     scheduleNotices(NOTICE_DEBOUNCE_MS)
   }
   ctx.effect(() => () => { if (noticeTimer !== undefined) clearTimeout(noticeTimer) }, 'host-router: notice timer')
+
+  /**
+   * A request the user gave (a root row) reached its end: tell the 聊天对话 in so many
+   * words, so it tells the user. The worker's own report reaches the chat too, but only
+   * as a tool result the chat may fold into whatever it was doing; this line starts a
+   * turn whose whole point is to say "done" or "failed".
+   */
+  ctx.effect(() => board.onSettled((task) => {
+    if (task.parentId !== undefined) return
+    const said = (value: string | undefined, max: number): string => {
+      const line = (value ?? '').split('\n').map(part => part.trim()).find(part => part !== '') ?? ''
+      return line.length > max ? `${line.slice(0, max)}…` : line
+    }
+    if (task.state === 'done' || task.state === 'verified' || task.state === 'reported') {
+      const summary = said(task.summary ?? task.result, 240)
+      notice(`任务 ${task.id}（${task.subject}）已完成${task.state === 'verified' ? '，验收通过' : ''}${summary === '' ? '。' : `：${summary}`}`)
+      return
+    }
+    if (task.state === 'failed') {
+      const why = said(task.error, 200) || '没写原因'
+      const verifyFailed = (task.error ?? '').startsWith('acceptance failed')
+      notice(`任务 ${task.id}（${task.subject}）${verifyFailed ? '验收没通过' : '失败了'}：${why}。需要你决定：重试、改需求还是放下。`)
+    }
+  }), 'host-router: completion notices')
 
   /**
    * After the 聊天对话's history is compacted (automatically past the threshold, or by
@@ -1625,23 +1768,42 @@ export async function apply(ctx: PluginContext, config: RouterConfig): Promise<v
   })
   ctx.effect(() => () => compactor.dispose(), 'host-router: 聊天对话 compaction')
 
-  ctx.on('session/event', ((session: { readonly id?: unknown } | undefined, event: { readonly type?: unknown; readonly data?: { readonly error?: unknown } } | undefined) => {
-    if (anchorSessionId === undefined || session?.id !== anchorSessionId || event === undefined) return
-    if (event.type === 'assistant/message') {
+  ctx.on('session/event', ((session: { readonly id?: unknown } | undefined, event: { readonly type?: unknown; readonly data?: { readonly error?: unknown; readonly source?: { readonly kind?: unknown }; readonly content?: unknown } } | undefined) => {
+    const sessionId = typeof session?.id === 'string' ? session.id : undefined
+    if (sessionId === undefined || event === undefined) return
+    const isAnchor = sessionId === anchorSessionId
+    const isChat = isAnchor || chatIds.has(sessionId)
+    if (!isChat) return
+    if (event.type === 'user/message') {
+      // What the user typed, word for word: the chat gets its latest lines back after a
+      // compaction and in a 「更新」, so their own phrasing outlives any summary.
+      if (event.data?.source?.kind !== 'user') return
+      const text = textOf(Array.isArray(event.data.content) ? event.data.content as readonly ContentBlock[] : []).trim()
+      if (text !== '' && isTypedByUser(text)) {
+        try { goalNotes.said(sessionId, text) } catch (error) { ctx.logger.warn(`host-router: could not keep the user's words: ${String(error)}`) }
+      }
+      return
+    }
+    if (isAnchor && event.type === 'assistant/message') {
       compactor.sample(pressureTokensOf([event as SessionEventLike]))
       return
     }
-    if (event.type === 'turn/end') {
+    if (isAnchor && event.type === 'turn/end') {
       compactor.turnEnded()
       return
     }
     if (event.type !== 'compaction/end' || event.data?.error !== undefined) return
-    compactor.compacted()
-    const text = compactStateText(board.list(), openAsks.list())
+    if (isAnchor) compactor.compacted()
+    // The 【目标笔记】 itself is runtime context and comes back by itself; what is put back
+    // here is the board (only the current chat holds it) and the user's latest words.
+    const words = saidText(goalNotes.get(sessionId))
+    const text = isAnchor
+      ? compactStateText(board.list(), openAsks.list(), undefined, words)
+      : words === undefined ? undefined : compactStateText([], [], undefined, words)
     if (text === undefined) return
     // Not inside the session's append: the agent may still be finishing the compaction.
     queueMicrotask(() => {
-      const agent = liveAgent(anchorSessionId)
+      const agent = liveAgent(sessionId)
       if (agent === undefined) return
       const message = userMessage(text)
       const inbox = agent.inbox
@@ -1653,9 +1815,9 @@ export async function apply(ctx: PluginContext, config: RouterConfig): Promise<v
       try {
         if (typeof agent.inject === 'function') agent.inject(message)
         else agent.followup?.(message)
-        ctx.logger.info('host-router: 聊天对话 compacted; open tasks and questions re-posted')
+        ctx.logger.info(`host-router: chat ${sessionId} compacted; ${isAnchor ? 'open tasks, questions and ' : ''}the user's latest words re-posted`)
       } catch (error) {
-        ctx.logger.warn(`host-router: could not re-post the 聊天对话 state after compaction: ${String(error)}`)
+        ctx.logger.warn(`host-router: could not re-post the chat state after compaction: ${String(error)}`)
       }
     })
   }) as never)
@@ -1938,27 +2100,40 @@ export async function apply(ctx: PluginContext, config: RouterConfig): Promise<v
    * The page normally opens the new chat itself, as an ordinary blank conversation
    * of the workspace (exactly what DSH's own 「新会话」 does, so no workspace has to be
    * picked), and names it here as `sessionId`. Without one, the Host starts the chat.
+   *
+   * 「更新」 (`renew`) is the same with one more thing carried over: the 【目标笔记】 of the
+   * chat it continues (`from`, default the current one), plus the user's latest words and
+   * how that chat's last reply ended. The context starts empty, the goals do not.
    * @param sessionId - the blank chat the page opened, when it opened one.
+   * @param options - `renew` for 「更新」, and `from`, the chat it continues.
    */
-  const newAnchorSession = async (sessionId?: string): Promise<{ sessionId: string; title: string; carried: number; cwd: string }> => {
+  const newAnchorSession = async (
+    sessionId?: string,
+    options: { readonly renew?: boolean; readonly from?: string } = {},
+  ): Promise<{ sessionId: string; title: string; carried: number; cwd: string; renewedFrom?: string }> => {
     const cwd = anchorDirOf(partitions)
+    // Only a chat can be continued: a worker's session named as `from` means the current chat.
+    const named = options.from !== undefined && !board.list().some(task => task.sessionId === options.from) ? options.from : undefined
+    const from = options.renew === true ? (named ?? anchorSessionId) : undefined
+    const renewed = from === undefined ? {} : { renewedFrom: from }
     if (sessionId !== undefined) {
       const live = ctx.get('agents')?.get(sessionId)
       if (live !== undefined) {
-        const carried = switchAnchor(live, true)
-        return { sessionId, title: anchorTitle, carried, cwd }
+        const carried = switchAnchor(live, true, undefined, from)
+        return { sessionId, title: anchorTitle, carried, cwd, ...renewed }
       }
       // Not started yet: it becomes the current chat the moment it does.
       pendingAdopt = sessionId
-      return { sessionId, title: anchorTitle, carried: 0, cwd }
+      pendingRenewFrom = from
+      return { sessionId, title: anchorTitle, carried: 0, cwd, ...renewed }
     }
     const previous = anchorSessionId
     const title = `${ANCHOR_TITLE} ${stamp(new Date())}`
     const agent = await createAnchor(title)
       .catch((error: unknown) => { throw new BridgeError(503, 'unavailable', `could not start a new chat: ${String(error)}`) })
     anchorSessionId = previous
-    const carried = switchAnchor(agent, true, title)
-    return { sessionId: agent.id, title: anchorTitle, carried, cwd }
+    const carried = switchAnchor(agent, true, title, from)
+    return { sessionId: agent.id, title: anchorTitle, carried, cwd, ...renewed }
   }
 
   /**
@@ -2288,6 +2463,86 @@ export async function apply(ctx: PluginContext, config: RouterConfig): Promise<v
         ].join('\n')
       })
       return { text: lines.join('\n') }
+    },
+  }))
+
+  /**
+   * The chat's 【目标笔记】: what the user set (goals, must / must-not, ideas, decisions,
+   * open questions). It goes with every request of that chat as runtime context, so it
+   * survives compaction and long conversations; only a chat (a root session) has one.
+   */
+  ctx.effect(() => ctx.tools.register({
+    name: 'goal_note',
+    description: '记录并维护这个对话的【目标笔记】：用户定下的目标、要求/不要做的事、想法、决定和还没问的问题。'
+      + '笔记每次请求都会带上，压缩对话也不丢。用户一说出这些就用 add 记下（用用户自己的话，一条一件事）；'
+      + '事情做完用 done 标记；用户改主意用 update 改那一条，不要新加一条矛盾的；read 看全文（含用户最近的原话）。'
+      + 'kind：goal=目标，constraint=要求/不要做的事，idea=用户的想法，decision=已定的决定，question=要问用户的问题。',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['action'],
+      properties: {
+        action: { type: 'string', enum: ['read', 'add', 'update', 'done', 'reopen', 'remove'] },
+        kind: { type: 'string', enum: [...GOAL_KINDS], description: 'add 必填；update 时可改类别。' },
+        text: { type: 'string', description: 'add 必填：用户的原话或忠实的一句话概括；update 时是新文字。' },
+        id: { type: 'string', description: 'update / done / reopen / remove 必填：笔记里的条目 id（g-xxxxxx）。' },
+      },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['text'],
+        properties: { text: { type: 'string' } },
+      },
+      render: (_args, value) => [{ type: 'text', text: (value as { text: string }).text }],
+    },
+    async execute(raw, exec: ToolRunContext) {
+      const args = raw as { action?: string; kind?: string; text?: string; id?: string }
+      const sessionId = exec.agent?.session.id
+      if (sessionId === undefined) throw new Error('goal_note needs a chat session')
+      // Workers carry their task's goals in their brief; the note belongs to the chat.
+      const isChat = chatIds.has(sessionId) || sessionId === anchorSessionId
+        || !board.list().some(task => task.sessionId === sessionId)
+      if (!isChat) throw new Error('goal_note 只给对话本身用；执行任务时按任务说明里的目标做，拿不准就在汇报里写出来')
+      const needId = (): string => {
+        if (typeof args.id !== 'string' || args.id.trim() === '') throw new Error(`action ${String(args.action)} needs id`)
+        return args.id.trim()
+      }
+      let line: string
+      switch (args.action) {
+        case 'read':
+          return { text: [noteContextText(goalNotes.get(sessionId)), saidText(goalNotes.get(sessionId)) ?? ''].filter(part => part !== '').join('\n\n') }
+        case 'add': {
+          if (!isGoalKind(args.kind)) throw new Error(`add needs kind: one of ${GOAL_KINDS.join(', ')}`)
+          const item = goalNotes.add(sessionId, args.kind, args.text ?? '', 'chat')
+          line = `已记下 ${item.id}（${KIND_LABEL[item.kind]}）：${item.text}`
+          break
+        }
+        case 'update': {
+          const kind: GoalKind | undefined = args.kind === undefined ? undefined : isGoalKind(args.kind) ? args.kind : undefined
+          if (args.kind !== undefined && kind === undefined) throw new Error(`unknown kind "${args.kind}"`)
+          const item = goalNotes.update(sessionId, needId(), { ...args.text === undefined ? {} : { text: args.text }, ...kind === undefined ? {} : { kind } })
+          line = `已改 ${item.id}（${KIND_LABEL[item.kind]}）：${item.text}`
+          break
+        }
+        case 'done':
+        case 'reopen': {
+          const item = goalNotes.update(sessionId, needId(), { done: args.action === 'done' })
+          line = `${args.action === 'done' ? '已标记完成' : '已重新打开'} ${item.id}：${item.text}`
+          break
+        }
+        case 'remove': {
+          const id = needId()
+          if (!goalNotes.remove(sessionId, id)) throw new Error(`no entry ${id} in this chat's note`)
+          line = `已删除 ${id}`
+          break
+        }
+        default:
+          throw new Error('action must be one of read, add, update, done, reopen, remove')
+      }
+      void publishSnapshot().catch(() => {})
+      return { text: line }
     },
   }))
 
@@ -3703,6 +3958,44 @@ export async function apply(ctx: PluginContext, config: RouterConfig): Promise<v
     publish: publishDemands,
     anchor: anchorSession,
     newAnchor: newAnchorSession,
+    goals: {
+      read: async (sessionId?: string) => {
+        const id = sessionId ?? anchorSessionId
+        if (id === undefined) return { sessionId: null, items: [], said: [] }
+        const note = goalNotes.get(id)
+        return { sessionId: id, items: note.items, said: note.said, ...note.from === undefined ? {} : { from: note.from } }
+      },
+      change: async (sessionId: string | undefined, change: GoalChange) => {
+        const id = sessionId ?? anchorSessionId
+        if (id === undefined) throw new BridgeError(409, 'conflict', 'there is no chat yet')
+        const kind = change.kind === undefined ? undefined : isGoalKind(change.kind) ? change.kind : undefined
+        if (change.kind !== undefined && kind === undefined) throw new BridgeError(400, 'bad-request', `unknown kind "${change.kind}"`)
+        const needId = (): string => {
+          if (change.id === undefined) throw new BridgeError(400, 'bad-request', `${change.action} needs id`)
+          return change.id
+        }
+        let item: unknown
+        switch (change.action) {
+          case 'add':
+            if (kind === undefined) throw new BridgeError(400, 'bad-request', 'add needs kind')
+            item = goalNotes.add(id, kind, change.text ?? '', 'human')
+            break
+          case 'update':
+            item = goalNotes.update(id, needId(), { ...change.text === undefined ? {} : { text: change.text }, ...kind === undefined ? {} : { kind } })
+            break
+          case 'done':
+          case 'reopen':
+            item = goalNotes.update(id, needId(), { done: change.action === 'done' })
+            break
+          case 'remove':
+            if (!goalNotes.remove(id, needId())) throw new BridgeError(404, 'not-found', `no entry ${String(change.id)}`)
+            item = { id: change.id, removed: true }
+            break
+        }
+        void publishSnapshot().catch(() => {})
+        return { sessionId: id, item }
+      },
+    },
     verify: decideFromPanel,
     control: controlFromPanel,
     setPartitionState,

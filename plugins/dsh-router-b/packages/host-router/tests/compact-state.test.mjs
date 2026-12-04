@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { AnchorCompactor, ASK_TTL_MS, COMPACT_INTRO, compactStateText, isStateMessage, NEW_CHAT_INTRO, OpenAsks, STATE_HEAD, STATE_MAX_LINES } from '../lib/compact-state.js'
+import { AnchorCompactor, ASK_TTL_MS, COMPACT_INTRO, compactStateText, isStateMessage, NEW_CHAT_INTRO, OpenAsks, RENEW_INTRO, STATE_HEAD, STATE_MAX_LINES } from '../lib/compact-state.js'
 import { closesSubject } from '../lib/notices.js'
 
 const row = (id, state, extra = {}) => ({
@@ -132,4 +132,11 @@ test('anchor compaction: busy retries, other failures pause, 0 turns it off', as
   await settle(20)
   assert.equal(never, 0)
   for (const c of [compactor, paused, off]) c.dispose()
+})
+
+test('a 「更新」 handover posts the user words even with nothing open on the board', () => {
+  const text = compactStateText([], [], RENEW_INTRO, '用户最近亲口说的话（原文，最新的在最后）：\n- 按苹果风格来')
+  assert.ok(text.includes(RENEW_INTRO))
+  assert.ok(text.endsWith('- 按苹果风格来'))
+  assert.equal(compactStateText([], [], RENEW_INTRO), undefined)
 })

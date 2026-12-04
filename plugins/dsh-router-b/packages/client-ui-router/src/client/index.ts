@@ -32,6 +32,7 @@ import { asCredentialViews } from './credentials.ts'
 import { RouterBoardController } from './controller.ts'
 import { RouterPanelTitle } from './RouterPanelTitle.tsx'
 import { RouterPanelButton } from './RouterPanelButton.tsx'
+import { RenewChatButton } from './RenewChatButton.tsx'
 import { BrandMark, BrandName } from './Brand.tsx'
 import { RoutingIcon } from './RoutingIcon.tsx'
 import { CompactBoard } from './CompactBoard.tsx'
@@ -199,23 +200,33 @@ let creating: Promise<boolean> | undefined
  *
  * The chat is opened the way DSH's own 「新会话」 opens one, in the chat's Workspace, so
  * it is ready to type in. Only without Workspace navigation does the Host start it.
+ *
+ * 「更新」 (`renew`) is the same with the chat it continues named: the Host carries that
+ * chat's 【目标笔记】, the user's latest words and its open work into the new one, so a
+ * chat whose context grew too long goes on with a clean context and the same goals.
  * @param ctx - client context.
+ * @param renew - for 「更新」: the chat it continues (`from`, default the current one).
  * @returns true once the new chat was opened.
  */
-function newChat(ctx: ClientContext): Promise<boolean> {
+function newChat(ctx: ClientContext, renew?: { readonly from?: string }): Promise<boolean> {
   if (creating !== undefined) return creating
   creating = (async () => {
     const ui = optionalService<NonNullable<ClientContext['uiWorkspace']>>(ctx, 'uiWorkspace')
     if (ui === undefined) return false
+    const extra: Record<string, unknown> = renew === undefined
+      ? {}
+      : { renew: true, ...renew.from === undefined ? {} : { from: renew.from } }
     const post = async (body: Record<string, unknown>) => {
-      const response = await fetch('/api/router/anchor', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+      const response = await fetch('/api/router/anchor', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...body, ...extra }) })
       return response.ok ? await response.json() as { sessionId?: unknown } : undefined
     }
     try {
       if (ui.connectWorkspace !== undefined && ui.startSession !== undefined) {
         const response = await fetch('/api/router/anchor')
         const current = response.ok ? await response.json() as { sessionId?: string; cwd?: string } : {}
-        const workspaceId = await chatWorkspace(ctx, current).catch(() => undefined)
+        // A renewed chat opens in the Workspace of the chat it continues.
+        const holder = renew?.from === undefined ? current : { ...current, sessionId: renew.from }
+        const workspaceId = await chatWorkspace(ctx, holder).catch(() => undefined)
         if (workspaceId !== undefined) {
           const sessionId = await ui.connectWorkspace(workspaceId)
           if (await post({ sessionId }) === undefined) return false
@@ -252,6 +263,7 @@ function applyInner(ctx: ClientContext): void {
   // Header button: open the board tab, or hide it when it is the tab on show.
   const openWarRoom = (): void => { void openAnchor(ctx) }
   const startNewChat = (): void => { void newChat(ctx) }
+  const renewChat = (from?: string): Promise<boolean> => newChat(ctx, from === undefined ? {} : { from })
   const toggleBoard = (): void => {
     const right = ctx.sidebarRight as unknown as SidebarRightLoose
     const active = right.active?.()
@@ -350,7 +362,7 @@ function applyInner(ctx: ClientContext): void {
     name: 'sidebar.right.pane.tab',
     key: TAB_ID,
     locale: NS,
-    inject: () => ({ ...panelFace(), onOpenWarRoom: openWarRoom, onNewChat: startNewChat, onClose: closeBoard }),
+    inject: () => ({ ...panelFace(), onOpenWarRoom: openWarRoom, onNewChat: startNewChat, onRenewChat: () => { void renewChat() }, onClose: closeBoard }),
   }, CompactBoard))
 
   ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register({
@@ -372,6 +384,15 @@ function applyInner(ctx: ClientContext): void {
       open: toggleBoard,
     }),
   }, RouterPanelButton))
+
+  // 「更新」 in the conversation header: this chat goes on in a fresh one, its goals kept.
+  ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register({
+    name: 'conversation.session.header.utilities',
+    id: 'router-renew',
+    order: -9,
+    locale: NS,
+    inject: () => ({ t, controller, renew: renewChat }),
+  }, RenewChatButton))
 
   // --- war room ---------------------------------------------------------------
 

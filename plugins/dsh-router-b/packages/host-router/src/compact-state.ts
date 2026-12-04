@@ -83,6 +83,8 @@ function capped(lines: readonly string[]): string[] {
 export const COMPACT_INTRO = '较早的对话刚被压缩成总结。下面是压缩时还没了结的事，以这里为准（已经处理过的可以忽略；云端任务的最新情况用 task_list 查）。'
 /** Lead line in a chat just opened by 「新建对话」. */
 export const NEW_CHAT_INTRO = '这是一个新开的聊天对话。下面是之前的对话里还没了结的事，它们的结果和进度以后都会发到这里（已经处理过的可以忽略；云端任务的最新情况用 task_list 查）。'
+/** Lead line in a chat opened by 「更新」: the same work, carried on with a fresh context. */
+export const RENEW_INTRO = '这是「更新」后的新对话：用户在上一个对话里的工作接着在这里做，上下文从零开始。用户定下的目标、要求和决定已经带进【目标笔记】；下面是没了结的事和用户最近的原话。先按这些接着做，对不上或拿不准的问用户。'
 
 /**
  * The text of one 【未完成任务】 message, or undefined when nothing is open (then nothing
@@ -90,8 +92,9 @@ export const NEW_CHAT_INTRO = '这是一个新开的聊天对话。下面是之�
  * @param tasks - the router board.
  * @param asks - open questions from {@link OpenAsks.list}.
  * @param intro - lead line under the heading (after a compaction, or in a new chat).
+ * @param extra - one more block at the end (the user's latest words, the last reply).
  */
-export function compactStateText(tasks: readonly RouterTask[], asks: readonly string[], intro: string = COMPACT_INTRO): string | undefined {
+export function compactStateText(tasks: readonly RouterTask[], asks: readonly string[], intro: string = COMPACT_INTRO, extra?: string): string | undefined {
   const rows = tasks.filter(isLive)
     .slice()
     .sort((left, right) => Date.parse(left.createdAt) - Date.parse(right.createdAt))
@@ -99,13 +102,15 @@ export function compactStateText(tasks: readonly RouterTask[], asks: readonly st
       + (task.state === 'blocked' || task.state === 'suspended'
         ? (task.suspendReason !== undefined ? `：${task.suspendReason.replace(/\s+/g, ' ').slice(0, 120)}` : '')
         : ''))
-  if (rows.length === 0 && asks.length === 0) return undefined
+  const more = extra?.trim() ?? ''
+  if (rows.length === 0 && asks.length === 0 && more === '') return undefined
   const body = [
     STATE_HEAD,
     intro,
   ]
   if (rows.length > 0) body.push('', '本机看板上没结束的任务：', ...capped(rows))
   if (asks.length > 0) body.push('', '还在等用户决定或回答的：', ...capped(asks))
+  if (more !== '') body.push('', more)
   return body.join('\n')
 }
 

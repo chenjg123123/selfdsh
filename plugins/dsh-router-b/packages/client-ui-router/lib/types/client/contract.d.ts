@@ -351,7 +351,26 @@ export interface GroupProgressView {
     readonly failed: number;
     readonly complete: boolean;
 }
-/** One progress notice the router sent to the war room. */
+/** Kinds of goal-note entries. */
+export type GoalKind = 'goal' | 'constraint' | 'idea' | 'decision' | 'question';
+/** One entry of a chat's goal note. */
+export interface GoalItemView {
+    readonly id: string;
+    readonly kind: GoalKind;
+    readonly text: string;
+    readonly at: string;
+    /** Who wrote it: the chat itself, or a person from the panel. */
+    readonly by: string;
+    readonly done?: boolean;
+}
+/** The current chat's goal note. */
+export interface GoalsView {
+    readonly sessionId: string;
+    readonly items: readonly GoalItemView[];
+    /** The chat this one was refreshed (「更新」) from. */
+    readonly from?: string;
+}
+/** One progress notice the router sent to the chat. */
 export interface NoticeView {
     readonly at: string;
     readonly text: string;
@@ -481,6 +500,8 @@ export interface BoardSnapshot {
     readonly groups?: readonly GroupProgressView[];
     /** Recent progress notices, newest first. */
     readonly notices?: readonly NoticeView[];
+    /** The current chat's 【目标笔记】: what the user set, read by the chat on every reply. */
+    readonly goals?: GoalsView;
 }
 /**
  * What the panel may ask the Host to do that is not a board read.

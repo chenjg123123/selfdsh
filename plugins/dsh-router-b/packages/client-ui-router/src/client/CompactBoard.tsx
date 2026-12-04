@@ -61,6 +61,7 @@ import { BOARD_TOKENS_CSS, type BoardTone } from './styles.ts'
 import { ApprovalsSection, BatchBar, DESK_CSS, LivePanel, NO_FILTER, ReassignDialog, failureKey, type BatchFilter } from './Desk.tsx'
 import { ThemeButton, useBoardTheme } from './theme.tsx'
 import { WorkspacePage } from './WorkspacePage.tsx'
+import { GOAL_NOTES_CSS, GoalNotesSection } from './GoalNotes.tsx'
 import { boardTabs, type BoardTabProps } from './board-tabs.ts'
 
 /** Props supplied by the tab registration. */
@@ -71,6 +72,8 @@ export interface CompactBoardProps {
   readonly onOpenWarRoom?: () => void
   /** 「新建对话」: start a fresh chat (unfinished tasks carry over) and open it. */
   readonly onNewChat?: () => void
+  /** 「更新」: continue the current chat in a fresh one, its goals and open work carried over. */
+  readonly onRenewChat?: () => void
   /** Hide this panel's tab again. Absent when the shell has no right Sidebar. */
   readonly onClose?: () => void
   readonly sessions?: SessionsFace
@@ -445,6 +448,8 @@ const ICON_REFRESH = 'M13 8a5 5 0 1 1-1.5-3.6M13 3v3h-3'
 const ICON_PLUS = 'M8 3v10M3 8h10'
 const ICON_CHAT_PLUS = 'M2.5 4A1.5 1.5 0 0 1 4 2.5h8A1.5 1.5 0 0 1 13.5 4v5.5A1.5 1.5 0 0 1 12 11H7l-3 2.5V11A1.5 1.5 0 0 1 2.5 9.5V4ZM8 4.6v4M6 6.6h4'
 const ICON_CLOSE = 'M4 4l8 8M12 4l-8 8'
+/** 「更新」: a circular arrow over a bubble, "the same chat, fresh". */
+const ICON_RENEW = 'M12.5 7.5A4.5 4.5 0 1 1 11 4.1M11.5 2v2.6H8.9'
 const ICON_BATCH = 'M3 4.5h2M3 8h2M3 11.5h2M7.5 4.5H13M7.5 8H13M7.5 11.5H13'
 
 /*
@@ -586,6 +591,7 @@ const STYLE = `${BOARD_TOKENS_CSS}
 .dshrc-nt-time{flex:none;min-width:44px;color:var(--c-text3);font-variant-numeric:tabular-nums}
 .dshrc-nt-text{min-width:0;overflow-wrap:anywhere}
 ${DESK_CSS}
+${GOAL_NOTES_CSS}
 /* Appearance: quiet, roomy, one accent. Pill segments, pill search, rounded rows. */
 .dshrc{position:relative;-webkit-font-smoothing:antialiased}
 .dshrc-head{padding:var(--sp-4) var(--sp-3) var(--sp-2) var(--sp-4)}
@@ -676,7 +682,7 @@ class ExtTabBoundary extends Component<ExtTabBoundaryProps, ExtTabBoundaryState>
  * @param props - controller, translate, Session service and outward actions.
  * @returns the board.
  */
-export function CompactBoard({ controller, t, onOpenSession, onOpenWarRoom, onNewChat, onClose, sessions }: CompactBoardProps) {
+export function CompactBoard({ controller, t, onOpenSession, onOpenWarRoom, onNewChat, onRenewChat, onClose, sessions }: CompactBoardProps) {
   const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot)
   const board = state.board
   const sessionFace = sessions ?? NO_SESSIONS
@@ -1491,6 +1497,13 @@ export function CompactBoard({ controller, t, onOpenSession, onOpenWarRoom, onNe
               <Icon d={ICON_BATCH} />
             </button>
           )}
+          {onRenewChat !== undefined && (
+            <button type="button" className="dshrc-newchat" data-renew onClick={onRenewChat}
+              title={t('renew.hint')} aria-label={t('renew.label')}>
+              <Icon d={ICON_RENEW} />
+              <span>{t('renew.label')}</span>
+            </button>
+          )}
           {onNewChat !== undefined && (
             <button type="button" className="dshrc-newchat" onClick={onNewChat}
               title={t('warroom.new.hint')} aria-label={t('warroom.new')}>
@@ -1595,6 +1608,7 @@ export function CompactBoard({ controller, t, onOpenSession, onOpenWarRoom, onNe
                 {shownCount === 0
                   ? <div className="dshrc-empty">{t('compact.empty')}</div>
                   : groups.map(groupBlock)}
+                {shownTab === 'active' && <GoalNotesSection goals={board.goals} t={t} reload={() => { void controller.load() }} />}
                 {shownTab === 'active' && noticeBlock(board.notices ?? [])}
               </>
             )}

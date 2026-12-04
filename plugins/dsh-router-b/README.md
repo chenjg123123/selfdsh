@@ -8,18 +8,21 @@
 
 ## 装好后在哪里看到
 
-- **左侧栏一行「打开聊天对话」**（英文 “Open chat”）：打开当前的聊天对话。每次打开页面也会自动落到这里。
+- **左侧栏一行「打开对话」**（英文 “Open chat”）：打开当前的聊天对话。每次打开页面也会自动落到这里。
+- **「更新」按钮**（英文 “Refresh”）：在聊天对话的标题栏右侧，任务板右上角也有。聊得太长、开始忘事时点它：开一个新的聊天对话，把【目标笔记】、你最近的原话和没做完的任务一起带过去，老对话留在列表里不动。和「新建对话」的区别是「新建对话」是一张白纸。
 - **左侧栏一行「新建对话」**（英文 “New chat”），任务板右上角也有同样的按钮：开一个干净的新聊天，直接能打字、不用选工作区。老聊天留在列表里不动；没做完的任务会跟过来，新聊天会先拿到一份【未完成任务】清单，之后这些任务的结果和进度提醒都发到新聊天。聊天越用越长时（token 很多、变慢或出怪问题），点它就行。
 - **左侧栏底部「模型档位」卡片**：设置初级 / 中级 / 高级任务各用哪个模型、推理强度，以及「自动按难度选择」开关。保存后下一次派工生效。
 - **会话标题栏右侧的「任务板」按钮** → 右侧栏打开「任务板」标签页：
   - 分段：**现在 / 排队 / 排程 / 已结束 / 工作区**；「工作区」里能看每个工作区的根目录、文件树、配置问题、未完成任务和长期备忘。
   - 左侧小栏：项目列表和 API Key 状态（默认检查 `DEEPSEEK_API_KEY`、`EXA_API_KEY` 是否已配置，只显示有没有，不显示值）。
+  - **目标笔记**（「现在」分段的最下面）：这个聊天里你定下的目标、要求、想法、决定和待问的问题。聊天对话每次回答都会读它，压缩对话、点「更新」都不会丢；你可以直接在这里加一条、勾掉、删掉。
   - 可以对待验收任务「通过 / 退回」、启用 / 停用工作区、改派、挂起 / 继续、取消。
   - **扩展标签页**：其他插件可以往任务板里加标签页（见下文「任务板扩展标签页」），例如装了 dsh-agent-hub 后会多一个「Agent」标签。
 - **对模型开放的工具**（聊天对话和 worker 用）：
 
   | 类别 | 工具 |
   |---|---|
+  | 目标笔记 | `goal_note`（只给聊天对话用：记下 / 修改 / 勾掉用户定下的目标、要求、想法、决定和待问的问题） |
   | 派工与查看 | `route_task`、`partition_list`、`task_board`、`task_progress`、`task_wait` |
   | 会话 | `session_list`、`session_read`、`task_resume` |
   | 任务控制 | `task_control`（取消等）、`task_suspend`、`task_reassign` |
@@ -83,10 +86,10 @@
 | `classifierTimeoutMs` | `20000` | 模型分类器超时 |
 | `resumeDelayMs` | `8000` | 重启后多久恢复被中断的任务 |
 | `credentialRefs` | DeepSeek（`DEEPSEEK_API_KEY`）、Exa（`EXA_API_KEY`） | 左侧小栏里显示“是否已配置”的凭据名单 |
-| `progressNotices` / `progressNoticeDelayMs` | `true` / `3000` | 任务挂起、继续、前置失败时往聊天对话发【进度提醒】。manager / worker 用 `task_control block` 停下来问人时也会发（「需要你决定」）；这类提问不受 60 秒间隔限制，也不会被后面的进度合并掉，聊天对话会直接问你 |
+| `progressNotices` / `progressNoticeDelayMs` | `true` / `3000` | 任务挂起、继续、前置失败时往聊天对话发【进度提醒】。manager / worker 用 `task_control block` 停下来问人时也会发（「需要你决定」）；这类提问不受 60 秒间隔限制，也不会被后面的进度合并掉，聊天对话会直接问你。你派的活（顶层任务）做完或失败时也会马上发一条「任务 … 已完成 / 失败了」，同样不等间隔、不被合并掉 |
 | `stallNoticeMinutes` | `20` | 在跑的 worker 日志多少分钟没有新动静，就在聊天对话提醒一次「没有动静」并问你怎么办；`0` 关掉 |
 | `anchorCompactTokens` | `300000` | 聊天对话上下文超过这么多 token 时，等它这一轮说完、空闲下来就自动压缩一次（和 `/compact` 一样）；`0` 关掉。DSH 自带的自动压缩配置在 agent 预设里，网页模式下 profile 改不到，大窗口模型要到约 55 万才触发。**不管谁触发的压缩**，压完都会补发一条【未完成任务】：本机看板上没结束的任务，以及还在等你回答的问题（只记 DSH 这次启动以来的，最多 48 小时） |
-| `dispatchAllChats` | `true` | 每个你自己开的聊天（包括 DSH 的「新会话」）都按调度台的规矩来：只派活、不自己动手；你在哪个聊天里派活，哪个就成为当前的聊天对话。`false` 只让「打开聊天对话」那一个聊天这样 |
+| `dispatchAllChats` | `true` | 每个你自己开的聊天（包括 DSH 的「新会话」）都按调度台的规矩来：只派活、不自己动手；你在哪个聊天里派活，哪个就成为当前的聊天对话。`false` 只让「打开对话」那一个聊天这样 |
 | `screenshotCommand` | `/srv/workspace/bin/screenshot` | `browser_capture` 用的截图命令（换机器要改） |
 | `hostScripts` | 无 | `build`（构建宿主代码、不动在跑的那份）/ `restart`（安全重启，人来跑）。配了才写进 worker 提示，不配就不提 |
 | `quick` | 开启（目录 = 用户主目录，并发 2） | 「快任务」：不属于任何工作区的小活；写 `false` 关闭 |
@@ -135,7 +138,7 @@ node scripts/install.mjs --profile ~/.dsh/profiles/web
 
 安装脚本只在 profile 的 `package.json` 写三条 `link:` 依赖、把 `dsh-router-b` 加进 `dsh.profile.bundles`、在 `node_modules` 下建目录链接；**不跑包管理器**，也没有卸载参数（卸载见 [docs/UPGRADE.md](docs/UPGRADE.md)「回滚」）。服务器上可用 `scripts/safe-build-host.sh`（构建到 `lib.next/`）+ `scripts/safe-restart.sh`（等在飞任务结束后安全重启、失败自动回滚）。想让 worker 知道这两个脚本，把它们的路径写进 `hostScripts.build` / `hostScripts.restart`。
 
-装完检查：`<DSH home>/router/seams.json` 里 `ok: true`；左侧栏有「打开聊天对话」；任务板显示的是真实工作区而不是「示例数据」。
+装完检查：`<DSH home>/router/seams.json` 里 `ok: true`；左侧栏有「打开对话」；任务板显示的是真实工作区而不是「示例数据」。
 
 ## 常见问题
 

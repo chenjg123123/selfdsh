@@ -26,7 +26,7 @@
  */
 import type { TaskState } from './board.ts';
 import type { GroupProgress } from './order.ts';
-import type { RouterSnapshot } from './snapshot.ts';
+import type { GoalsView, RouterSnapshot } from './snapshot.ts';
 import type { LoggerService, WebRouteLike } from './types.ts';
 /** Path prefix every bridge route lives under. */
 export declare const BRIDGE_BASE = "/api/router";
@@ -55,6 +55,8 @@ export declare const AUDIT_PATH = "/api/router/audit";
 export declare const LIVE_PATH = "/api/router/live";
 export declare const REASSIGN_PATH = "/api/router/reassign";
 export declare const BATCH_PATH = "/api/router/batch";
+/** The current chat's 【目标笔记】: `GET` reads it, `POST` changes one entry. */
+export declare const GOALS_PATH = "/api/router/goals";
 /**
  * The panel's five states.
  *
@@ -259,6 +261,8 @@ export interface UiBoardSnapshot {
         readonly at: string;
         readonly text: string;
     }[];
+    /** The current chat's 【目标笔记】. */
+    readonly goals?: GoalsView;
 }
 /** One routing outcome inside a publish response. */
 export interface PublishRouted {
@@ -336,12 +340,24 @@ export interface BridgeDeps {
      * 「新建对话」: make a fresh conversation current and carry unfinished tasks over.
      * `sessionId` names the blank chat the page already opened; without it the Host starts one.
      */
-    readonly newAnchor?: (sessionId?: string) => Promise<{
+    readonly newAnchor?: (sessionId?: string, options?: {
+        readonly renew?: boolean;
+        readonly from?: string;
+    }) => Promise<{
         sessionId: string;
         title: string;
         carried: number;
         cwd?: string;
+        renewedFrom?: string;
     }>;
+    /**
+     * A chat's 【目标笔记】 for the panel: read it, or change one entry as the human.
+     * `sessionId` defaults to the current chat.
+     */
+    readonly goals?: {
+        readonly read: (sessionId?: string) => Promise<unknown>;
+        readonly change: (sessionId: string | undefined, change: GoalChange) => Promise<unknown>;
+    };
     /** Record a human verification decision. */
     readonly verify: (taskId: string, verdict: 'verified' | 'rejected', note: string | undefined) => Promise<{
         id: string;
@@ -430,6 +446,13 @@ export declare function boardDocument(input: {
     /** Clock override, for tests. */
     readonly now?: number;
 }): UiBoardSnapshot;
+/** One change to a chat's 【目标笔记】 from the panel. */
+export interface GoalChange {
+    readonly action: 'add' | 'update' | 'done' | 'reopen' | 'remove';
+    readonly kind?: string;
+    readonly text?: string;
+    readonly id?: string;
+}
 /**
  * Build the bridge's routes.
  *

@@ -158,6 +158,22 @@ export interface RouterSnapshot {
         readonly at: string;
         readonly text: string;
     }[];
+    /** The current chat's 【目标笔记】: what the user set, and the chat it was carried from. */
+    readonly goals?: GoalsView;
+}
+/** The current chat's 【目标笔记】 as the panel shows it. */
+export interface GoalsView {
+    readonly sessionId: string;
+    readonly items: readonly {
+        readonly id: string;
+        readonly kind: string;
+        readonly text: string;
+        readonly at: string;
+        readonly by: string;
+        readonly done?: boolean;
+    }[];
+    /** The chat this one was 「更新」d from, when it was. */
+    readonly from?: string;
 }
 /** Fold `todo/write` events into the worker's latest list. */
 export declare function foldTodos(events: readonly SessionEventLike[]): TodoProgress;
@@ -187,6 +203,8 @@ export interface SnapshotDeps {
         readonly at: string;
         readonly text: string;
     }[];
+    /** The current chat's goal note. */
+    readonly goals?: () => GoalsView | undefined;
     /** Persist a state correction discovered while folding. */
     readonly correctState?: (task: RouterTask, change: {
         state: TaskState;

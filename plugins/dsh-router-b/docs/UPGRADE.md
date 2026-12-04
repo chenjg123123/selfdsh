@@ -49,7 +49,7 @@ node scripts/install.mjs --profile ~/.dsh/profiles/web --disable-brand
 装完看三处：
 
 - `<DSH home>/router/seams.json` 里 `ok: true`；
-- 左栏出现 **打开聊天对话** 和 **新建对话**；
+- 左栏出现 **打开对话** 和 **新建对话**，聊天标题栏右侧有 **更新**；
 - 右栏面板显示真实分区（不是"示例数据"）。
 
 ---

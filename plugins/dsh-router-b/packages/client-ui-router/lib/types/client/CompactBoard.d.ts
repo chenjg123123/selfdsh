@@ -60,6 +60,8 @@ export interface CompactBoardProps {
     readonly onOpenWarRoom?: () => void;
     /** 「新建对话」: start a fresh chat (unfinished tasks carry over) and open it. */
     readonly onNewChat?: () => void;
+    /** 「更新」: continue the current chat in a fresh one, its goals and open work carried over. */
+    readonly onRenewChat?: () => void;
     /** Hide this panel's tab again. Absent when the shell has no right Sidebar. */
     readonly onClose?: () => void;
     readonly sessions?: SessionsFace;
@@ -153,4 +155,4 @@ export declare function buildFamilies(tasks: readonly TaskView[], live: Readonly
  * @param props - controller, translate, Session service and outward actions.
  * @returns the board.
  */
-export declare function CompactBoard({ controller, t, onOpenSession, onOpenWarRoom, onNewChat, onClose, sessions }: CompactBoardProps): import("react").JSX.Element;
+export declare function CompactBoard({ controller, t, onOpenSession, onOpenWarRoom, onNewChat, onRenewChat, onClose, sessions }: CompactBoardProps): import("react/jsx-runtime").JSX.Element;

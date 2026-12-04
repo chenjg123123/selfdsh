@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { ASK_FOOTER, isAskLine, mergeNoticeLines, noticeLinesOf, noticeSubject, noticeText } from '../lib/notices.js'
+import { ASK_FOOTER, isAskLine, isDoneLine, mergeNoticeLines, noticeLinesOf, noticeSubject, noticeText } from '../lib/notices.js'
 
 const msg = text => ({ id: 'm', role: 'user', content: [{ type: 'text', text }] })
 
@@ -66,4 +66,17 @@ test('questions are never folded away, and a notice with one says how to treat i
   assert.equal(noticeText(['「p」 进度：1']).includes(ASK_FOOTER), false)
   // The footer is not read back as a line.
   assert.deepEqual(noticeLinesOf(msg(noticeText(asks))), asks)
+})
+
+test('a finished task is folded only after plain progress, and closes its open question', () => {
+  const progress = Array.from({ length: 12 }, (_, i) => `任务 r-${String(i)}（步骤${String(i)}）进度：在跑`)
+  const ask = '任务 r-99（发布）需要你决定：今晚还是明早？'
+  const done = '任务 r-50（登录页）已完成：改好了'
+  const out = mergeNoticeLines([ask, done], progress, 4)
+  assert.ok(out.includes(ask))
+  assert.ok(out.includes(done), 'the finished line stays though it is older than the progress')
+  assert.equal(isDoneLine(done), true)
+  assert.equal(isDoneLine('任务 r-50（登录页）失败了：编译错。需要你决定：重试、改需求还是放下。'), false)
+  const closed = mergeNoticeLines(['任务 r-7（x）需要你决定：哪个？'], ['任务 r-7（x）已完成：好了'])
+  assert.deepEqual(closed, ['任务 r-7（x）已完成：好了'])
 })

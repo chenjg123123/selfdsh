@@ -41,6 +41,8 @@ await build({
       "export { DICTIONARIES } from './src/client/locales.ts'",
       "export { resolveTheme, THEME_STORAGE_KEY } from './src/client/theme.tsx'",
       "export { BOARD_TOKENS_CSS, UI_THEME } from './src/client/styles.ts'",
+      "export { GoalNotesSection, GOAL_NOTES_CSS } from './src/client/GoalNotes.tsx'",
+      "export { RenewChatButton } from './src/client/RenewChatButton.tsx'",
     ].join('\n'),
     resolveDir: root,
     loader: 'ts',
@@ -210,4 +212,38 @@ test('工作区 renders inside the board: no page header, one column', async () 
   assert.ok(markup.includes('class="dshws-parts"'), 'partitions listed')
   const page = renderToStaticMarkup(React.createElement(desk.WorkspacePage, { controller, t }))
   assert.ok(page.includes('class="dshws-title"'), 'the standalone page keeps its header')
+})
+
+test('目标笔记: open entries by kind with ids, finished ones folded, an add form; nothing without a chat', () => {
+  const goals = {
+    sessionId: 'session-1',
+    from: 'session-0',
+    items: [
+      { id: 'g-aaaaaa', kind: 'goal', text: '登录页改成苹果官网风格', at: '2026-12-04T00:00:00Z', by: 'chat' },
+      { id: 'g-bbbbbb', kind: 'constraint', text: '不要暴露内网 IP', at: '2026-12-04T00:00:00Z', by: 'human' },
+      { id: 'g-cccccc', kind: 'goal', text: '旧目标', at: '2026-12-04T00:00:00Z', by: 'chat', done: true },
+    ],
+  }
+  const html = renderToStaticMarkup(React.createElement(desk.GoalNotesSection, { goals, t, reload() {} }))
+  assert.ok(html.includes('目标笔记'))
+  assert.ok(html.includes('从上一个对话带过来的'))
+  assert.ok(html.includes('data-goal-id="g-aaaaaa"') && html.includes('登录页改成苹果官网风格'))
+  assert.ok(html.indexOf('目标') < html.indexOf('要求'), 'goals before requirements')
+  assert.ok(html.includes('已完成 1 条') && !html.includes('旧目标'), 'finished entries fold into a count')
+  assert.ok(html.includes('placeholder="加一条目标或要求…"'))
+  assert.equal(renderToStaticMarkup(React.createElement(desk.GoalNotesSection, { goals: undefined, t, reload() {} })), '')
+  const empty = renderToStaticMarkup(React.createElement(desk.GoalNotesSection, { goals: { sessionId: 's', items: [] }, t, reload() {} }))
+  assert.ok(empty.includes('还没有记录'))
+  assert.ok(desk.GOAL_NOTES_CSS.includes('.dshrc-gn-item'))
+})
+
+test('「更新」 shows on a chat header, not on a worker session; labels say 打开对话', () => {
+  const controller = new desk.RouterBoardController(desk.createMockSource())
+  const button = (sessionId) => renderToStaticMarkup(React.createElement(desk.RenewChatButton, { sessionId, controller, t, renew: async () => true }))
+  const html = button('session-chat')
+  assert.ok(html.includes('data-router-renew') && html.includes('>更新<'))
+  assert.equal(button(undefined), '')
+  assert.equal(zh['warroom.open'], '打开对话')
+  assert.equal(zh['compact.warroom'], '打开对话')
+  assert.ok(!Object.values(zh).some(value => String(value).includes('指挥中心')))
 })

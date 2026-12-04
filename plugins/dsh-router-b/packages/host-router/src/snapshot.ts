@@ -205,6 +205,23 @@ export interface RouterSnapshot {
   readonly groups?: readonly GroupProgress[]
   /** Recent progress notices, newest first. */
   readonly notices?: readonly { readonly at: string; readonly text: string }[]
+  /** The current chat's 【目标笔记】: what the user set, and the chat it was carried from. */
+  readonly goals?: GoalsView
+}
+
+/** The current chat's 【目标笔记】 as the panel shows it. */
+export interface GoalsView {
+  readonly sessionId: string
+  readonly items: readonly {
+    readonly id: string
+    readonly kind: string
+    readonly text: string
+    readonly at: string
+    readonly by: string
+    readonly done?: boolean
+  }[]
+  /** The chat this one was 「更新」d from, when it was. */
+  readonly from?: string
 }
 
 /** Coarse progress per state; the UI shows a bar, the todo ratio refines it. */
@@ -313,6 +330,8 @@ export interface SnapshotDeps {
   readonly progress?: () => readonly GroupProgress[]
   /** Recent notices. */
   readonly notices?: () => readonly { readonly at: string; readonly text: string }[]
+  /** The current chat's goal note. */
+  readonly goals?: () => GoalsView | undefined
   /** Persist a state correction discovered while folding. */
   readonly correctState?: (task: RouterTask, change: { state: TaskState; result?: string; error?: string }) => Promise<void>
 }
@@ -489,5 +508,9 @@ export async function buildSnapshot(
     tasks: views,
     ...deps.progress === undefined ? {} : { groups: deps.progress() },
     ...deps.notices === undefined ? {} : { notices: deps.notices() },
+    ...(() => {
+      const goals = deps.goals?.()
+      return goals === undefined ? {} : { goals }
+    })(),
   }
 }

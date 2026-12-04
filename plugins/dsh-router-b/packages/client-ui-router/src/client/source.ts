@@ -156,6 +156,9 @@ export function asBoardSnapshot(value: unknown): BoardSnapshot | undefined {
     ...(Array.isArray(candidate.credentials) ? { credentials: candidate.credentials as readonly CredentialView[] } : {}),
     ...(Array.isArray(candidate.groups) ? { groups: candidate.groups } : {}),
     ...(Array.isArray(candidate.notices) ? { notices: candidate.notices } : {}),
+    ...(candidate.goals !== undefined && candidate.goals !== null && typeof candidate.goals === 'object' && Array.isArray(candidate.goals.items)
+      ? { goals: candidate.goals }
+      : {}),
   }
 }
 

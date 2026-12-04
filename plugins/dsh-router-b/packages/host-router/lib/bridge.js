@@ -52,6 +52,8 @@ export const AUDIT_PATH = `${BRIDGE_BASE}/audit`;
 export const LIVE_PATH = `${BRIDGE_BASE}/live`;
 export const REASSIGN_PATH = `${BRIDGE_BASE}/reassign`;
 export const BATCH_PATH = `${BRIDGE_BASE}/batch`;
+/** The current chat's 【目标笔记】: `GET` reads it, `POST` changes one entry. */
+export const GOALS_PATH = `${BRIDGE_BASE}/goals`;
 /** Request body ceiling: demands and verdicts are small by construction. */
 const MAX_BODY_BYTES = 256 * 1024;
 /** Most demands one publish call may carry. */
@@ -358,6 +360,7 @@ export function boardDocument(input) {
         origin: 'host',
         ...input.snapshot.groups === undefined ? {} : { groups: input.snapshot.groups },
         ...input.snapshot.notices === undefined ? {} : { notices: input.snapshot.notices },
+        ...input.snapshot.goals === undefined ? {} : { goals: input.snapshot.goals },
     };
 }
 /** Answer one exchange with JSON. */
@@ -475,6 +478,43 @@ async function publishRoute(req, res, deps) {
         throw new BridgeError(400, 'bad-request', 'demands holds no non-empty text');
     sendJson(res, 200, await deps.publish(texts));
 }
+const GOAL_ACTIONS = new Set(['add', 'update', 'done', 'reopen', 'remove']);
+/** `GET /api/router/goals?sessionId=` reads a chat's note; `POST {action, ...}` changes one entry. */
+async function goalsRoute(req, res, deps) {
+    if (deps.goals === undefined)
+        throw new BridgeError(404, 'not-found', 'goal notes are not available');
+    const url = new URL(req.url ?? '/', 'http://router.invalid');
+    const optional = (value, name) => {
+        if (value === undefined || value === null || value === '')
+            return undefined;
+        if (typeof value !== 'string')
+            throw new BridgeError(400, 'bad-request', `${name} must be a string`);
+        return value.trim() === '' ? undefined : value.trim();
+    };
+    if (req.method === 'GET') {
+        sendJson(res, 200, await deps.goals.read(optional(url.searchParams.get('sessionId'), 'sessionId')));
+        return;
+    }
+    if (req.method === 'POST') {
+        const body = objectOf(await readJsonBody(req), 'body');
+        const action = body['action'];
+        if (typeof action !== 'string' || !GOAL_ACTIONS.has(action)) {
+            throw new BridgeError(400, 'bad-request', 'action must be one of add, update, done, reopen, remove');
+        }
+        const kind = optional(body['kind'], 'kind');
+        const text = typeof body['text'] === 'string' ? body['text'] : undefined;
+        const id = optional(body['id'], 'id');
+        const change = {
+            action: action,
+            ...kind === undefined ? {} : { kind },
+            ...text === undefined ? {} : { text },
+            ...id === undefined ? {} : { id },
+        };
+        sendJson(res, 200, await deskCall(() => deps.goals.change(optional(body['sessionId'], 'sessionId'), change)));
+        return;
+    }
+    sendMethodNotAllowed(res, 'GET, POST');
+}
 /** `GET /api/router/anchor`: the current chat's session id; `POST` starts a new chat. */
 async function anchorRoute(req, res, deps) {
     if (req.method === 'POST') {
@@ -485,7 +525,19 @@ async function anchorRoute(req, res, deps) {
         if (body.sessionId !== undefined && (typeof body.sessionId !== 'string' || body.sessionId.trim() === '')) {
             throw new BridgeError(400, 'bad-request', 'sessionId must be a non-empty string when present');
         }
-        sendJson(res, 200, await deps.newAnchor(typeof body.sessionId === 'string' ? body.sessionId.trim() : undefined));
+        // `renew: true` → 「更新」: the same, and the chat it continues (`from`, default the
+        // current one) hands over its 【目标笔记】 and the user's latest words.
+        if (body.renew !== undefined && typeof body.renew !== 'boolean') {
+            throw new BridgeError(400, 'bad-request', 'renew must be a boolean when present');
+        }
+        if (body.from !== undefined && (typeof body.from !== 'string' || body.from.trim() === '')) {
+            throw new BridgeError(400, 'bad-request', 'from must be a non-empty string when present');
+        }
+        const sessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : undefined;
+        const options = body.renew === true
+            ? { renew: true, ...typeof body.from === 'string' ? { from: body.from.trim() } : {} }
+            : undefined;
+        sendJson(res, 200, options === undefined ? await deps.newAnchor(sessionId) : await deps.newAnchor(sessionId, options));
         return;
     }
     if (req.method !== 'GET') {
@@ -861,6 +913,7 @@ export function createRoutes(deps) {
         { kind: 'exact', path: REASSIGN_PATH, handler: guard(deps, REASSIGN_PATH, (req, res) => reassignRoute(req, res, deps)) },
         { kind: 'exact', path: BATCH_PATH, handler: guard(deps, BATCH_PATH, (req, res) => batchRoute(req, res, deps)) },
         { kind: 'exact', path: MEMORY_PATH, handler: guard(deps, MEMORY_PATH, (req, res) => memoryRoute(req, res, deps)) },
+        { kind: 'exact', path: GOALS_PATH, handler: guard(deps, GOALS_PATH, (req, res) => goalsRoute(req, res, deps)) },
         { kind: 'exact', path: EVENTS_PATH, handler: guard(deps, EVENTS_PATH, async (req, res) => { eventsRoute(req, res, deps); }) },
     ];
 }

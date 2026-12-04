@@ -24,6 +24,11 @@ export declare function noticeLinesOf(message: NoticeMessage): string[] | undefi
 export declare function noticeSubject(line: string): string;
 /** Whether a notice line says its subject finished or was cancelled: an open question about it is moot. */
 export declare function closesSubject(line: string): boolean;
+/**
+ * Whether a notice line reports a finished task (done or cancelled). Such a line is the
+ * news the user is waiting for, so it is never folded away and does not wait out the gap.
+ */
+export declare function isDoneLine(line: string): boolean;
 /** Whether a notice line waits on the human. */
 export declare function isAskLine(line: string): boolean;
 /**
@@ -31,7 +36,7 @@ export declare function isAskLine(line: string): boolean;
  * order their subjects last changed; at most `max` lines, with a note on how many were folded.
  * A line that waits on the human ({@link isAskLine}) is kept beside later progress about the
  * same subject; only a newer question or the subject finishing replaces it. Questions are
- * never folded away.
+ * never folded away; finished-task lines are folded only after all plain progress is.
  */
 export declare function mergeNoticeLines(older: readonly string[], newer: readonly string[], max?: number): string[];
 /** Closing line of a notice that carries questions: what the 聊天对话 has to do with them. */

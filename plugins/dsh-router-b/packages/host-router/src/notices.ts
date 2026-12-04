@@ -55,6 +55,14 @@ export function closesSubject(line: string): boolean {
   return !ASK_RE.test(line) && DONE_RE.test(line)
 }
 
+/**
+ * Whether a notice line reports a finished task (done or cancelled). Such a line is the
+ * news the user is waiting for, so it is never folded away and does not wait out the gap.
+ */
+export function isDoneLine(line: string): boolean {
+  return closesSubject(line)
+}
+
 /** Whether a notice line waits on the human. */
 export function isAskLine(line: string): boolean {
   return ASK_RE.test(line)
@@ -65,7 +73,7 @@ export function isAskLine(line: string): boolean {
  * order their subjects last changed; at most `max` lines, with a note on how many were folded.
  * A line that waits on the human ({@link isAskLine}) is kept beside later progress about the
  * same subject; only a newer question or the subject finishing replaces it. Questions are
- * never folded away.
+ * never folded away; finished-task lines are folded only after all plain progress is.
  */
 export function mergeNoticeLines(older: readonly string[], newer: readonly string[], max = 12): string[] {
   const bySubject = new Map<string, string>()
@@ -79,14 +87,22 @@ export function mergeNoticeLines(older: readonly string[], newer: readonly strin
   }
   const entries = [...bySubject.entries()]
   if (entries.length <= max) return entries.map(([, line]) => line)
+  // Questions always stay. The rest of the room goes to finished-task lines first (the
+  // news the user waits for), then to plain progress, the newest of each first.
   const asks = entries.filter(([key]) => key.startsWith('ask:')).length
-  const room = Math.max(0, max - asks)
-  let others = entries.length - asks
-  const kept: string[] = []
-  for (const [key, line] of entries) {
-    if (key.startsWith('ask:')) kept.push(line)
-    else if (others-- <= room) kept.push(line)
+  let room = Math.max(0, max - asks)
+  const keep = new Set<number>()
+  const pick = (want: (line: string) => boolean): void => {
+    for (let index = entries.length - 1; index >= 0 && room > 0; index--) {
+      const [key, line] = entries[index]!
+      if (key.startsWith('ask:') || keep.has(index) || !want(line)) continue
+      keep.add(index)
+      room--
+    }
   }
+  pick(isDoneLine)
+  pick(() => true)
+  const kept = entries.filter(([key], index) => key.startsWith('ask:') || keep.has(index)).map(([, line]) => line)
   return [`（另有 ${String(entries.length - kept.length)} 条较早的提醒已合并）`, ...kept]
 }
 
