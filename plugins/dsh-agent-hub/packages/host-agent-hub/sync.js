@@ -24,8 +24,9 @@
  * @module host-agent-hub/sync
  */
 
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
-import { dirname } from 'node:path'
+import { access, appendFile, copyFile, mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
+import { cleanErrorLine } from './error-format.js'
 
 /** Router states that are over, and how each one ends on the hub. */
 const FINISHED = { done: 'completed', verified: 'completed', reported: 'completed', failed: 'failed', cancelled: 'cancelled' }
@@ -62,15 +63,27 @@ export function stageOf(row) {
   }
 }
 
-/** One line on what a row is doing now (todo step, last tool, why it waits). */
+/** One line on what a row is doing now (todo step, why it waits). */
 export function lineOf(row) {
   if (row.state === 'blocked') return `等你处理：${row.resumeNote ?? '已暂停'}`
-  if (row.state === 'suspended') return `等待前置任务：${(row.waitingOn ?? []).join('、') || row.suspendReason || ''}`
+  if (row.state === 'suspended') return `已挂起：${row.suspendReason || (row.waitingOn ?? []).join('、') || '等待前置任务'}`
   if (row.state === 'queued') return (row.waitingFor?.length ?? 0) > 0 ? `排队，等 ${row.waitingFor.join('、')}` : '排队中'
   if (row.state === 'interrupted') return '重启后接着做'
+  if (row.todos && Number.isFinite(row.todos.total) && row.todos.total > 0) {
+    const done = Number.isFinite(row.todos.done) ? row.todos.done : 0
+    return `[${done}/${row.todos.total}] ${row.todos.current ?? ''}`.trim()
+  }
   const todo = row.todos?.current ? `${row.todos.ratio ?? ''} ${row.todos.current}`.trim() : undefined
-  const tool = row.activity?.lastTool ? `正在用 ${row.activity.lastTool}` : undefined
-  return todo ?? tool ?? (row.state === 'dispatched' ? '已开始' : '进行中')
+  return todo ?? (row.state === 'dispatched' ? '已开始' : '进行中')
+}
+
+/** Numeric progress (0..1) from row todos when present, else row.progress. */
+function progressOf(row) {
+  if (row.todos && Number.isFinite(row.todos.total) && row.todos.total > 0) {
+    const done = Number.isFinite(row.todos.done) ? row.todos.done : 0
+    return Math.min(1, Math.max(0, done / row.todos.total))
+  }
+  return typeof row.progress === 'number' ? Math.min(1, Math.max(0, row.progress)) : undefined
 }
 
 function textBlocks(content) {
@@ -183,7 +196,11 @@ export function noticeOf(event) {
     case 'completed': return `${title} 完成${msg}`
     // A worker that handed the task back with a question (needs_input / partial) ends as
     // failed on the hub; to the 聊天对话 that is a question, not a failure.
-    case 'failed': return event.stage === 'needs_input' ? `${title} 需要回答${msg}` : `${title} 失败${msg}`
+    case 'failed': {
+      if (event.stage === 'needs_input') return `${title} 需要回答${msg}`
+      const cleanWhy = cleanErrorLine(event.message)
+      return `${title} 失败${cleanWhy ? `：${oneLine(cleanWhy, 140)}` : msg}`
+    }
     case 'cancelled': return `${title} 已取消`
     case 'needs_input': return `${title} 需要回答${msg}`
     // Handed back with a question: it waits on the user; the answer goes back to the same worker.
@@ -214,6 +231,8 @@ const SETTLES = new Set(['answered', 'completed', 'failed', 'cancelled', 'waitin
 
 /** Kinds that end a run: the publisher gets the whole result once per (task, attempt). */
 const FINAL_KINDS = new Set(['completed', 'failed', 'needs_input', 'waiting_input'])
+/** High-signal event kinds a leader watches from other DSH devices (no noisy progress spam). */
+const LEADER_REMOTE_KINDS = new Set(['completed', 'failed', 'waiting_input', 'needs_input', 'overdue', 'fallback_due', 'cancelled'])
 /** Task states whose end line a gap in the event stream may have swallowed (see catchUp). */
 const CATCH_UP_STATUSES = ['completed', 'failed', 'waiting_input']
 /** At most this many end lines one by one after a gap; the rest are counted in one line. */
@@ -248,7 +267,7 @@ export function resultLineOf(task, event = {}) {
   // A summary that ends a sentence (。) and then "；产出" reads twice-stopped; drop the full stop.
   const said = text => (out === '' ? text : text.replace(/[。．.]$/, ''))
   if (task.status === 'completed') return `${title} 完成：${said(flat(r.summary, 800)) || '（没写总结）'}${out}${tail}`
-  const why = r.error?.message || r.summary || event.message || ''
+  const why = cleanErrorLine(r.error, r.summary || event.message || '')
   return `${title} 失败：${said(flat(why, 600)) || '（没写原因）'}${out}${tail}`
 }
 
@@ -275,22 +294,96 @@ export function isMine(item, controllerId, profile) {
  */
 export function createSync(deps) {
   const { client, logger } = deps
-  const opts = { mirror: true, notices: true, watchAll: false, intervalMs: 10_000, stepEveryMs: 30_000, backfillHours: 12, waitSeconds: 20, stallMinutes: 20, stallCheckMs: 120_000, ...deps.options }
+  const opts = {
+    mirror: true,
+    notices: true,
+    watchAll: false,
+    intervalMs: 10_000,
+    stepEveryMs: 30_000,
+    backfillHours: 12,
+    waitSeconds: 20,
+    stallMinutes: 20,
+    stallCheckMs: 120_000,
+    reapOfflineHours: 24,
+    reapCheckMs: 300_000,
+    orphanMs: ORPHAN_MS,
+    exchangeDir: undefined,
+    claimAllExchange: false,
+    claimFromHub: false,
+    role: undefined,
+    leader: undefined,
+    ...deps.options,
+  }
   const now = deps.now ?? (() => Date.now())
   const profile = PROFILE_RE.test(deps.profile ?? '') ? deps.profile : 'default'
-  let state = { tasks: {}, cursor: undefined, startedAt: undefined, readAt: undefined, said: {}, stalled: {}, delivered: {} }
+  let state = {
+    tasks: {},
+    remote: {},
+    hubOrphans: {},
+    reapRefused: {},
+    cursor: undefined,
+    startedAt: undefined,
+    readAt: undefined,
+    said: {},
+    stalled: {},
+    delivered: {},
+  }
   let loaded = false
   let stopped = false
   let mirrorBusy = false
+  let hubClaimSupported = true
   const lastStep = new Map() // hub task id -> ms of the last step notice / step event sent
   let offlineSince
+
+  const controllerId = () => client.config?.controllerId
+  const resolveExchangeDir = () => opts.exchangeDir ?? client.config?.exchangeDir
+
+  function currentRole() {
+    if (typeof deps.getRole === 'function') {
+      const r = deps.getRole()
+      if (r && (r.role === 'leader' || r.role === 'follower')) return r
+    }
+    if (opts.role === 'leader' || opts.role === 'follower') {
+      return { role: opts.role, leaderId: opts.leader ?? client.config?.leader ?? 'dsh-cloud', takenOver: false }
+    }
+    return { role: 'follower', leaderId: opts.leader ?? client.config?.leader ?? 'dsh-cloud', takenOver: false }
+  }
+  const isLeader = () => currentRole().role === 'leader'
+
+  function notifyRoleChange() {
+    const info = currentRole()
+    const router = deps.router?.()
+    try {
+      router?.setCoordinationRole?.({
+        role: info.role,
+        leaderId: info.leaderId,
+        controllerId: controllerId(),
+        profile,
+        takenOver: info.takenOver === true,
+      })
+    } catch { /* ignore */ }
+    return info
+  }
 
   async function load() {
     if (loaded) return
     loaded = true
     try {
       const raw = JSON.parse(await readFile(deps.stateFile, 'utf8'))
-      if (raw && typeof raw === 'object') state = { tasks: raw.tasks ?? {}, cursor: raw.cursor, startedAt: raw.startedAt, readAt: raw.readAt, said: raw.said ?? {}, stalled: raw.stalled ?? {}, delivered: raw.delivered ?? {} }
+      if (raw && typeof raw === 'object') {
+        state = {
+          tasks: raw.tasks ?? {},
+          remote: raw.remote ?? {},
+          hubOrphans: raw.hubOrphans ?? {},
+          reapRefused: raw.reapRefused ?? {},
+          cursor: raw.cursor,
+          startedAt: raw.startedAt,
+          readAt: raw.readAt,
+          said: raw.said ?? {},
+          stalled: raw.stalled ?? {},
+          delivered: raw.delivered ?? {},
+        }
+      }
     } catch { /* first run */ }
     state.startedAt ??= new Date(now()).toISOString()
   }
@@ -300,6 +393,17 @@ export function createSync(deps) {
     const tmp = `${deps.stateFile}.tmp`
     await writeFile(tmp, JSON.stringify(state), 'utf8')
     await rename(tmp, deps.stateFile)
+  }
+
+  async function writeAtomicJson(filePath, data) {
+    await mkdir(dirname(filePath), { recursive: true })
+    const tmp = `${filePath}.tmp`
+    await writeFile(tmp, `${JSON.stringify(data, null, 2)}\n`, 'utf8')
+    await rename(tmp, filePath)
+  }
+
+  async function fileExists(filePath) {
+    try { await access(filePath); return true } catch { return false }
   }
 
   function wentOffline(error) {
@@ -318,34 +422,254 @@ export function createSync(deps) {
 
   /** Rows worth mirroring: anything not finished, and finished rows changed within backfillHours. */
   function wanted(row, known) {
-    if (known !== undefined) return true
+    if (known !== undefined || typeof row.hubTaskId === 'string') return true
     if (FINISHED[row.state] === undefined) return true
     return now() - Date.parse(row.updatedAt ?? row.createdAt ?? 0) < opts.backfillHours * 3600_000
   }
 
-  async function uploadSession(row, rec) {
+  async function readSessionEntries(row) {
     const reader = deps.sessions?.()
-    if (row.sessionId === undefined || reader === undefined || typeof reader.readSession !== 'function') return
+    if (row.sessionId === undefined || reader === undefined || typeof reader.readSession !== 'function') return undefined
     let events
     try { events = (await reader.readSession(row.sessionId)).events } catch (error) {
       logger.debug?.(`agent-hub sync: session ${row.sessionId} not readable: ${error?.message ?? error}`)
-      return
+      return undefined
     }
-    const entries = sessionEntriesOf(events)
+    return sessionEntriesOf(events)
+  }
+
+  async function uploadSession(row, rec, hubId = rec.hubId) {
+    const entries = await readSessionEntries(row)
+    if (entries === undefined) return
     const sent = rec.session ?? 0
     for (let i = sent; i < entries.length; i += SESSION_BATCH) {
-      await client.appendSession(rec.hubId, entries.slice(i, i + SESSION_BATCH))
+      await client.appendSession(hubId, entries.slice(i, i + SESSION_BATCH))
       rec.session = Math.min(entries.length, i + SESSION_BATCH)
     }
   }
 
+  async function writeExchangeSession(row, rec, workDir) {
+    const entries = await readSessionEntries(row)
+    if (entries === undefined) return
+    const sent = rec.session ?? 0
+    if (sent >= entries.length) return
+    const lines = entries.slice(sent).map(e => JSON.stringify({ ...e, at: e.at ?? new Date(now()).toISOString() })).join('\n') + '\n'
+    await mkdir(workDir, { recursive: true })
+    await appendFile(join(workDir, 'session.jsonl'), lines, 'utf8')
+    rec.session = entries.length
+  }
+
+  /**
+   * Claim cross-device DSH tasks from the local worker exchange directory (`inbox/<id>/task.json`),
+   * move them into `working/<id>/` with `claim.json`, and dispatch into `router.dispatchRemote`.
+   * Also propagates `working/<id>/ABORTED.json` to `router.cancelTask`.
+   */
+  async function claimExchangeOnce() {
+    await load()
+    const exDir = resolveExchangeDir()
+    if (typeof exDir !== 'string' || exDir.trim() === '') return { claimed: 0, aborted: 0 }
+    const router = deps.router?.()
+    let claimed = 0
+    let aborted = 0
+
+    // 1) Check ABORTED.json for active exchange-bridged tasks
+    for (const [rowId, rec] of Object.entries(state.remote)) {
+      if (rec?.via !== 'exchange' || rec.finished) continue
+      const workDir = rec.workDir ?? join(exDir, 'working', rec.hubTaskId)
+      if (await fileExists(join(workDir, 'ABORTED.json'))) {
+        try { await router?.cancelTask?.(rowId, '云端已取消') } catch (error) {
+          logger.warn(`agent-hub sync: cancelTask ${rowId}: ${error?.message ?? error}`)
+        }
+        rec.finished = true
+        aborted++
+      }
+    }
+
+    // 2) Scan inbox/ for tasks targeted at DSH
+    if (router !== undefined && typeof router.dispatchRemote === 'function') {
+      const inboxDir = join(exDir, 'inbox')
+      let names = []
+      try { names = (await readdir(inboxDir)).sort() } catch { names = [] }
+      for (const taskId of names) {
+        if (taskId.startsWith('.') || !TASK_ID_RE.test(taskId)) continue
+        const src = join(inboxDir, taskId)
+        const taskPath = join(src, 'task.json')
+        let task
+        try { task = JSON.parse(await readFile(taskPath, 'utf8')) } catch { continue }
+        if (!task || typeof task !== 'object') continue
+        const agent = typeof task.agent === 'string' ? task.agent : ''
+        const eligible = task.context?.delegate_to_dsh === true
+          || agent.startsWith('dsh-')
+          || agent.startsWith('dsh:')
+          || opts.claimAllExchange === true
+        if (!eligible) continue
+        const workingDir = join(exDir, 'working')
+        const dst = join(workingDir, taskId)
+        if (await fileExists(dst)) continue
+        try {
+          await mkdir(workingDir, { recursive: true })
+          await rename(src, dst)
+        } catch { continue }
+        await writeAtomicJson(join(dst, 'claim.json'), {
+          pid: globalThis.process?.pid ?? 0,
+          claimed_at: new Date(now()).toISOString(),
+          by: 'dsh-router',
+        })
+        const dispatched = await router.dispatchRemote({
+          hubTaskId: taskId,
+          title: task.title,
+          instruction: task.instruction,
+          workspace: task.workspace,
+          partition: task.context?.partition ?? task.workspace,
+          priority: numericPriority(task.priority),
+        })
+        const rowId = typeof dispatched === 'string'
+          ? dispatched
+          : (dispatched?.id ?? dispatched?.rowId ?? dispatched?.taskId ?? taskId)
+        state.remote[rowId] = { hubTaskId: taskId, via: 'exchange', workDir: dst, session: 0 }
+        claimed++
+      }
+    }
+
+    if (claimed > 0 || aborted > 0) await save()
+    return { claimed, aborted }
+  }
+
+  /** Hub priority ('high' | 'normal' | 'low') -> router numeric priority. */
+function numericPriority(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  if (value === 'high') return 10
+  if (value === 'low') return -10
+  return 0
+}
+
+/** Optional direct hub claim for DSH (`POST /v1/ctl/claim`); auto-disables on 404. */
+  async function claimHubOnce() {
+    if (opts.claimFromHub !== true || !hubClaimSupported || typeof client.claimForDsh !== 'function') return { claimed: 0 }
+    const router = deps.router?.()
+    if (router === undefined || typeof router.dispatchRemote !== 'function') return { claimed: 0 }
+    let res
+    try {
+      res = await client.claimForDsh({ profile, workspaces: opts.workspaces, limit: opts.claimLimit ?? 5 })
+    } catch (error) {
+      if (error?.status === 404 || error?.code === 'not-found') {
+        hubClaimSupported = false
+        return { claimed: 0 }
+      }
+      if (isOffline(error) || isBusy(error)) { wentOffline(error); return { claimed: 0 } }
+      throw error
+    }
+    const items = Array.isArray(res?.tasks) ? res.tasks : (res?.task ? [res.task] : [])
+    let claimed = 0
+    for (const task of items) {
+      if (typeof task?.task_id !== 'string') continue
+      const dispatched = await router.dispatchRemote({
+        hubTaskId: task.task_id,
+        title: task.title,
+        instruction: task.instruction,
+        workspace: task.workspace,
+        partition: task.context?.partition ?? task.workspace,
+        priority: numericPriority(task.priority),
+      })
+      const rowId = typeof dispatched === 'string'
+        ? dispatched
+        : (dispatched?.id ?? dispatched?.rowId ?? dispatched?.taskId ?? task.task_id)
+      state.remote[rowId] = { hubTaskId: task.task_id, via: 'hub', session: 0 }
+      claimed++
+    }
+    return { claimed }
+  }
+
+  /** Sync a remote-claimed task (exchange bridge or direct hub claim) WITHOUT calling registerLocal. */
+  async function syncRemoteRow(row, rec) {
+    if (rec.finished) return
+    const hubId = rec.hubTaskId
+    const final = FINISHED[row.state]
+    const stage = stageOf(row)
+    const line = lineOf(row)
+    const progress = progressOf(row)
+    const key = `${row.state}|${line}`
+    const changed = key !== rec.sent
+    const stepDue = now() - (lastStep.get(hubId) ?? 0) >= opts.stepEveryMs
+
+    if (rec.via === 'exchange') {
+      const exDir = resolveExchangeDir() ?? dirname(dirname(rec.workDir))
+      const workDir = rec.workDir ?? join(exDir, 'working', hubId)
+      if (final === undefined && changed && (stage !== 'step' || stepDue || rec.sentStage !== 'step')) {
+        await mkdir(workDir, { recursive: true })
+        await appendFile(join(workDir, 'progress.jsonl'), `${JSON.stringify({ stage, message: line, progress, at: new Date(now()).toISOString() })}\n`, 'utf8')
+        rec.sent = key
+        rec.sentStage = stage
+        if (stage === 'step') lastStep.set(hubId, now())
+      }
+      if (final !== undefined || stepDue || changed) await writeExchangeSession(row, rec, workDir)
+      if (final === undefined) return
+
+      const outDir = join(exDir, 'outbox', hubId)
+      await mkdir(outDir, { recursive: true })
+      for (const trailFile of ['progress.jsonl', 'session.jsonl']) {
+        const srcTrail = join(workDir, trailFile)
+        if (await fileExists(srcTrail)) {
+          try { await copyFile(srcTrail, join(outDir, trailFile)) } catch { /* best effort */ }
+        }
+      }
+      const summary = String(row.result ?? row.error ?? '').slice(0, 4000)
+      const error = final === 'failed'
+        ? {
+            code: 'LOCAL_FAILED',
+            message: String(row.error ?? '本地任务失败').slice(0, 1800),
+            summary: cleanErrorLine(row.error, '本地任务失败'),
+            retryable: false,
+          }
+        : null
+      await writeAtomicJson(join(outDir, 'result.json'), {
+        task_id: hubId,
+        status: final,
+        summary,
+        error,
+        outputs: [],
+        completed_at: new Date(now()).toISOString(),
+      })
+      rec.finished = true
+      return
+    }
+
+    // Direct hub-claimed task (`via: 'hub'`): update hub task directly, never registerLocal.
+    if (final === undefined && changed && (stage !== 'step' || stepDue || rec.sentStage !== 'step')) {
+      await client.fallbackEvent({ task_id: hubId, stage, message: line, progress })
+      rec.sent = key
+      rec.sentStage = stage
+      if (stage === 'step') lastStep.set(hubId, now())
+    } else if (final === undefined) {
+      await client.fallbackEvent({ task_id: hubId, renew: true })
+    }
+    if (final !== undefined || stepDue || changed) await uploadSession(row, rec, hubId)
+    if (final === undefined) return
+    if (final === 'cancelled') {
+      await client.cancel(hubId, '本地已取消')
+    } else {
+      const summary = String(row.result ?? row.error ?? '').slice(0, 4000)
+      await client.fallbackResult({
+        task_id: hubId, status: final, summary,
+        error: final === 'failed' ? { code: 'LOCAL_FAILED', message: String(row.error ?? '本地任务失败').slice(0, 1800), retryable: false } : undefined,
+      })
+    }
+    rec.finished = true
+  }
+
   /** Bring one row's hub task up to date. Throws on network trouble (the rest waits for the next pass). */
   async function syncRow(row) {
+    // Unified task ID: a row claimed from exchange/hub NEVER registers a duplicate local_* mirror!
+    if (state.remote[row.id] !== undefined || (typeof row.hubTaskId === 'string' && row.hubTaskId.trim() !== '')) {
+      const remoteRec = state.remote[row.id] ?? (state.remote[row.id] = { hubTaskId: row.hubTaskId.trim(), via: 'hub', session: 0 })
+      await syncRemoteRow(row, remoteRec)
+      return
+    }
     const id = hubTaskId(profile, row.id)
     let rec = state.tasks[row.id]
     if (rec?.gone) return
     if (rec === undefined) {
-      const parent = row.parentId === undefined ? undefined : state.tasks[row.parentId]?.hubId
+      const parent = row.parentId === undefined ? undefined : (state.remote[row.parentId]?.hubTaskId ?? state.tasks[row.parentId]?.hubId)
       await client.registerLocal({
         task_id: id, title: String(row.subject ?? row.id).slice(0, 200) || row.id, instruction: String(row.subject ?? row.id),
         executor: `dsh-self/${profile}/${row.partition}`.slice(0, 120), dsh_profile: profile, reply_to: profile, parent_task_id: parent,
@@ -361,7 +685,7 @@ export function createSync(deps) {
     const changed = key !== rec.sent
     const stepDue = now() - (lastStep.get(id) ?? 0) >= opts.stepEveryMs
     if (final === undefined && changed && (stage !== 'step' || stepDue || rec.sentStage !== 'step')) {
-      await client.fallbackEvent({ task_id: id, stage, message: line, progress: typeof row.progress === 'number' ? Math.min(1, Math.max(0, row.progress)) : undefined })
+      await client.fallbackEvent({ task_id: id, stage, message: line, progress: progressOf(row) })
       rec.sent = key
       rec.sentStage = stage
       if (stage === 'step') lastStep.set(id, now())
@@ -390,10 +714,16 @@ export function createSync(deps) {
       await load()
       const router = deps.router?.()
       if (router === undefined || typeof router.snapshot !== 'function') return { rows: 0 }
+      if (resolveExchangeDir()) {
+        try { await claimExchangeOnce() } catch (error) { logger.warn(`agent-hub sync: claimExchange: ${error?.message ?? error}`) }
+      }
+      if (opts.claimFromHub === true) {
+        try { await claimHubOnce() } catch (error) { logger.warn(`agent-hub sync: claimHub: ${error?.message ?? error}`) }
+      }
       const snap = await router.snapshot()
       let synced = 0
       for (const row of snap?.tasks ?? []) {
-        if (typeof row?.id !== 'string' || !wanted(row, state.tasks[row.id])) continue
+        if (typeof row?.id !== 'string' || !wanted(row, state.tasks[row.id] ?? state.remote[row.id])) continue
         try {
           await syncRow(row)
           synced++
@@ -403,19 +733,22 @@ export function createSync(deps) {
           if (isOffline(error) || isBusy(error)) { wentOffline(error); break }
           // The hub refused this row (e.g. task gone, not ours): stop mirroring it, keep the others going.
           logger.warn(`agent-hub sync: ${row.id} not mirrored (${error?.code ?? 'error'}: ${error?.message ?? error})`)
-          state.tasks[row.id] = { ...(state.tasks[row.id] ?? { hubId: hubTaskId(profile, row.id) }), gone: true }
+          if (state.remote[row.id] !== undefined) state.remote[row.id].finished = true
+          else state.tasks[row.id] = { ...(state.tasks[row.id] ?? { hubId: hubTaskId(profile, row.id) }), gone: true }
         }
       }
       if (offlineSince !== undefined && synced > 0) backOnline()
       const live = new Set((snap?.tasks ?? []).map(row => row.id))
       // A row the board lost while it was still open (board reset, profile moved) would stay
       // "进行中" on the hub for ever, with nobody able to clear it. Once it has been missing
-      // for ORPHAN_MS, close it there. An empty board is never trusted (it may still be loading).
-      if (live.size > 0 && offlineSince === undefined) {
+      // for orphanMs, close it there. An empty board is trusted only once the router reports ready
+      // or provides partitions (genuinely loaded and empty, not still booting).
+      const boardTrusted = live.size > 0 || router.ready?.() === true || Array.isArray(snap?.partitions)
+      if (boardTrusted && offlineSince === undefined) {
         for (const [rowId, rec] of Object.entries(state.tasks)) {
           if (live.has(rowId) || rec.finished || rec.gone) { delete rec.missingSince; continue }
           rec.missingSince ??= now()
-          if (now() - rec.missingSince < ORPHAN_MS) continue
+          if (now() - rec.missingSince < opts.orphanMs) continue
           try {
             await client.cancel(rec.hubId, '本机已没有这个任务')
             rec.finished = true
@@ -427,6 +760,7 @@ export function createSync(deps) {
       }
       // Forget rows the board no longer has once they are finished on the hub.
       for (const [rowId, rec] of Object.entries(state.tasks)) if (!live.has(rowId) && (rec.finished || rec.gone)) delete state.tasks[rowId]
+      for (const [rowId, rec] of Object.entries(state.remote)) if (!live.has(rowId) && rec.finished) delete state.remote[rowId]
       await save()
       return { rows: synced }
     } finally {
@@ -434,11 +768,100 @@ export function createSync(deps) {
     }
   }
 
+  /**
+   * Dead-task reconciliation & cleanup:
+   *  1. Own-profile orphan reconciliation: hub tasks `local_<profile>_*` with `origin.kind === 'local'`
+   *     and `dsh_profile === profile` that are absent from the local board for >= `orphanMs` are cancelled,
+   *     even if `sync-<profile>.json` was wiped.
+   *  2. Leader stale offline cleanup: when leader and `reapOfflineHours > 0`, local tasks that are
+   *     `pending` or `quiet === true` with no activity for >= `reapOfflineHours` hours are cancelled
+   *     (403 `not-creator` refusals are remembered in `state.reapRefused` so they are not retried).
+   */
+  async function reapOnce() {
+    await load()
+    const byId = new Map()
+    for (const status of ['pending', 'running', 'accepted']) {
+      for (const row of await client.listTasks({ status, limit: 200 }) ?? []) {
+        if (typeof row?.task_id === 'string') byId.set(row.task_id, row)
+      }
+    }
+    const openTasks = [...byId.values()]
+    const router = deps.router?.()
+    let boardTrusted = false
+    const liveHubIds = new Set()
+    if (router !== undefined && typeof router.snapshot === 'function') {
+      try {
+        const snap = await router.snapshot()
+        const rows = snap?.tasks ?? []
+        boardTrusted = rows.length > 0 || router.ready?.() === true || Array.isArray(snap?.partitions)
+        for (const row of rows) {
+          if (typeof row?.id === 'string') liveHubIds.add(hubTaskId(profile, row.id))
+          if (typeof row?.hubTaskId === 'string') liveHubIds.add(row.hubTaskId)
+        }
+      } catch { boardTrusted = false }
+    }
+
+    const prefix = `local_${profile}_`
+    const seenOrphans = new Set()
+    const reaped = []
+    const leaderMode = isLeader()
+    const offlineLimitMs = opts.reapOfflineHours > 0 ? opts.reapOfflineHours * 3600_000 : 0
+
+    for (const t of openTasks) {
+      const kind = typeof t.origin === 'string' ? t.origin : t.origin?.kind
+      if (kind !== 'local') continue
+
+      // 1) Own-profile orphan reconciliation
+      if (boardTrusted && t.dsh_profile === profile && t.task_id.startsWith(prefix) && !liveHubIds.has(t.task_id)) {
+        seenOrphans.add(t.task_id)
+        state.hubOrphans[t.task_id] ??= now()
+        if (now() - state.hubOrphans[t.task_id] >= opts.orphanMs) {
+          try {
+            await client.cancel(t.task_id, '本机已没有这个任务（对账清理）')
+            reaped.push(t.task_id)
+            delete state.hubOrphans[t.task_id]
+          } catch (error) {
+            if (isOffline(error) || isBusy(error)) { wentOffline(error); break }
+            delete state.hubOrphans[t.task_id]
+          }
+        }
+        continue
+      }
+
+      // 2) Leader stale offline cleanup
+      if (leaderMode && offlineLimitMs > 0 && (t.status === 'pending' || t.quiet === true) && !state.reapRefused[t.task_id]) {
+        const times = [t.updated_at, t.session_updated_at, t.created_at].map(v => Date.parse(v ?? '')).filter(Number.isFinite)
+        if (times.length === 0) continue
+        const lastAt = Math.max(...times)
+        if (now() - lastAt < offlineLimitMs) continue
+        try {
+          await client.cancel(t.task_id, `执行方离线超过 ${opts.reapOfflineHours} 小时，自动清理`)
+          reaped.push(t.task_id)
+        } catch (error) {
+          if (isOffline(error) || isBusy(error)) { wentOffline(error); break }
+          if (error?.status === 403 || error?.code === 'not-creator') {
+            state.reapRefused[t.task_id] = new Date(now()).toISOString()
+          }
+        }
+      }
+    }
+
+    if (boardTrusted) {
+      for (const id of Object.keys(state.hubOrphans)) {
+        if (!seenOrphans.has(id)) delete state.hubOrphans[id]
+      }
+    }
+    for (const id of Object.keys(state.reapRefused)) {
+      if (!byId.has(id)) delete state.reapRefused[id]
+    }
+    await save()
+    return { reaped }
+  }
+
   /** One read of the event stream; turns new events into 聊天对话 lines. */
-  /** This DSH's mail only, unless it watches the whole hub (`watchAll`, an observer). */
-  const controllerId = () => client.config?.controllerId
+  /** This DSH's mail only, unless it watches the whole hub (`watchAll` or leader). */
   const mine = item => opts.watchAll === true || isMine(item, controllerId(), profile)
-  const inbox = () => (opts.watchAll === true ? {} : { inbox: 'mine', profile })
+  const inbox = () => (opts.watchAll === true || isLeader() ? {} : { inbox: 'mine', profile })
 
   async function streamOnce(wait = opts.waitSeconds) {
     await load()
@@ -472,11 +895,18 @@ export function createSync(deps) {
     // One line per task per read: its latest news. A line the 聊天对话 already got for
     // that task (the same words) is not sent again, also across a restart.
     const latest = new Map()
+    const latestEvent = new Map()
     const asks = new Map() // task id -> a question / decision line still open after later news
     const finals = new Map() // task id -> the event that ended its run
+    const leaderMode = isLeader()
     for (const event of out.events ?? []) {
       if (isOwnMirror(event, client.config?.controllerId, profile)) continue // our own mirror
-      if (!mine(event)) continue // another DSH's mail
+      const isOwnMail = isMine(event, controllerId(), profile)
+      if (opts.watchAll !== true && !isOwnMail) {
+        // Leader sees high-signal events from other DSHs/profiles (completions, failures, questions),
+        // skipping noisy created/registered/leased/progress spam.
+        if (!leaderMode || !LEADER_REMOTE_KINDS.has(event.kind)) continue
+      }
       if (event.kind === 'progress' && (event.stage === 'step' || event.stage === undefined)) {
         const last = lastStep.get(`stream:${event.task_id}`) ?? 0
         if (now() - last < opts.stepEveryMs) continue
@@ -488,6 +918,7 @@ export function createSync(deps) {
       if (ASKS.test(line)) asks.set(event.task_id, line)
       latest.delete(event.task_id) // keep the map in event order
       latest.set(event.task_id, line)
+      latestEvent.set(event.task_id, event)
       if (FINAL_KINDS.has(event.kind)) finals.set(event.task_id, event)
       else finals.delete(event.task_id)
     }
@@ -512,19 +943,35 @@ export function createSync(deps) {
     }
     const lines = [...caught.lines]
     const shown = [...caught.shown]
+    const pendingEntries = [] // { line, isPlainProgress }
     for (const [taskId, line] of latest) {
       // A question or decision that later news in this read would have hidden goes first
       // (unless the run's end line already carries it).
       const ask = asks.get(taskId)
       if (ask !== undefined && ask !== line && !finals.has(taskId) && state.said[`${taskId}#ask`]?.line !== ask) {
         state.said[`${taskId}#ask`] = { line: ask, at: new Date(now()).toISOString() }
-        lines.push(ask)
+        pendingEntries.push({ line: ask, isPlainProgress: false })
         shown.push(taskId)
       }
       if (state.said[taskId]?.line === line) continue
       state.said[taskId] = { line, at: new Date(now()).toISOString() }
-      lines.push(line)
+      const ev = latestEvent.get(taskId)
+      const isPlainProgress = !finals.has(taskId)
+        && !ASKS.test(line)
+        && ev?.kind === 'progress'
+        && ev?.stage !== 'blocked'
+        && ev?.stage !== 'needs_input'
+      pendingEntries.push({ line, isPlainProgress })
       if ((finals.has(taskId) || ASKS.test(line)) && !shown.includes(taskId)) shown.push(taskId)
+    }
+    const plainProgress = pendingEntries.filter(e => e.isPlainProgress).map(e => e.line)
+    if (plainProgress.length >= 3) {
+      for (const entry of pendingEntries) {
+        if (!entry.isPlainProgress) lines.push(entry.line)
+      }
+      lines.push(`进展汇总（${plainProgress.length} 项）：${plainProgress.join('；')}`)
+    } else {
+      for (const entry of pendingEntries) lines.push(entry.line)
     }
     const ids = Object.keys(state.said)
     if (ids.length > SAID_MAX) {
@@ -671,13 +1118,18 @@ export function createSync(deps) {
     mirrorOnce,
     streamOnce,
     stallOnce,
+    reapOnce,
+    claimExchangeOnce,
+    notifyRoleChange,
     get state() { return state },
-    /** Start both loops; returns a stop function. */
+    /** Start background loops; returns a stop function. */
     start() {
       stopped = false
+      notifyRoleChange()
       if (opts.mirror) void loop('mirror', mirrorOnce, () => opts.intervalMs)
       if (opts.notices) void loop('stream', () => streamOnce(), () => 0)
       if (opts.notices && opts.stallMinutes > 0) void loop('stall', stallOnce, () => opts.stallCheckMs)
+      if (opts.reapCheckMs > 0) void loop('reap', reapOnce, () => opts.reapCheckMs)
       return () => { stopped = true }
     },
   }

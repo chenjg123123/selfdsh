@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { ADMIN_BASE, BRIDGE_BASE, REQUEST_STATUSES, TASK_STATUSES, adminFailure, adminTaskRow, createRoutes, requireLogin } from '../bridge.js'
+import { ADMIN_BASE, BRIDGE_BASE, PHASES, REQUEST_STATUSES, TASK_STATUSES, adminFailure, adminOverview, adminTaskRow, createRoutes, requireLogin } from '../bridge.js'
 import { HubError } from '../hub-client.js'
 import { CONTROLLER, TOKEN, assertNoToken, callRoute, fakeLogger, findRoute, jsonHeaders, makeClient } from './helpers.mjs'
 
 const A = name => `${ADMIN_BASE}/${name}`
 const PATHS = ['overview', 'agents', 'tasks', 'task', 'requests', 'session', 'timeline', 'metrics'].map(A)
-const ALL_PATHS = [...PATHS, A('ack'), A('cancel'), A('retry'), A('answer')]
+const ALL_PATHS = [...PATHS, A('ack'), A('cancel'), A('retry'), A('answer'), A('batch'), A('leader/takeover'), A('leader/release')]
 const errorOf = res => res.json().error
 
 // --- hub fixtures, with fields that must NOT pass the whitelist ---------------------
@@ -32,7 +32,7 @@ const HUB_TASK = {
     error: { code: 'NONE', message: 'n/a', retryable: false, stack: 'at hub.js:1' },
   },
 }
-const ROW_KEYS = ['task_id', 'agent', 'assigned_to', 'type', 'title', 'status', 'priority', 'attempts', 'progress', 'message', 'created_at', 'lease_until', 'depends_on', 'result', 'acknowledged', 'in_history', 'quiet', 'session_entries', 'answers_count', 'overdue']
+const ROW_KEYS = ['task_id', 'agent', 'assigned_to', 'type', 'title', 'workspace', 'node', 'created_by', 'status', 'priority', 'attempts', 'progress', 'message', 'created_at', 'lease_until', 'depends_on', 'last_activity_at', 'result', 'acknowledged', 'in_history', 'quiet', 'session_entries', 'answers_count', 'overdue']
 const DETAIL_KEYS = [...ROW_KEYS, 'instruction', 'inputs', 'output', 'context_keys', 'history', 'answers', 'output_files']
 
 const HUB_REQUEST = {
@@ -131,7 +131,7 @@ test('tasks: filter validated locally, forwarded as query, rows whitelisted', as
   const row = body.tasks[0]
   assert.deepEqual(keys(row), [...ROW_KEYS].filter(k => k !== 'lease_until').sort(), 'undefined lease_until is dropped by JSON')
   assert.equal(row.message, 'done with dshc_***')
-  assert.deepEqual(row.result, { status: 'completed', summary: 'patched', error: { code: 'NONE', message: 'n/a', retryable: false }, output_count: 1 })
+  assert.deepEqual(row.result, { status: 'completed', summary: 'patched', error: { code: 'NONE', message: 'n/a', retryable: false, summary: 'n/a' }, output_count: 1 })
   assertNoToken(res.text)
 
   const all = (await get(A('tasks'))).json()
@@ -162,9 +162,9 @@ test('task: detail whitelist (context keys only, no artifact paths), 400 without
   assert.deepEqual(task.context_keys, ['repo', 'secret'])
   assert.deepEqual(task.history, [{ at: '2026-11-22T10:00:00.000Z', event: 'created', message: '-> pool:code' }])
   assert.deepEqual(task.result.outputs, [{ name: 'changes.patch', bytes: 120, type: 'patch', description: 'diff' }])
-  assert.deepEqual(task.result.error, { code: 'NONE', message: 'n/a', retryable: false })
+  assert.deepEqual(task.result.error, { code: 'NONE', message: 'n/a', retryable: false, summary: 'n/a' })
   assert.deepEqual(task.output_files, ['changes.patch'])
-  for (const secret of ['value-that-must-not-leave', '/srv/artifacts', 'hub.js:1', 'created_by', 'finished_at']) assert.ok(!res.text.includes(secret), secret)
+  for (const secret of ['value-that-must-not-leave', '/srv/artifacts', 'hub.js:1', 'finished_at']) assert.ok(!res.text.includes(secret), secret)
   assert.deepEqual(Object.fromEntries(calls.at(-1).query.entries()), { id: CONTROLLER, task_id: 't1' })
 
   for (const query of ['', '?task_id=', '?task_id=../x', `?task_id=${'a'.repeat(97)}`]) {
@@ -494,4 +494,121 @@ test('timeline and metrics: forwarded and whitelisted', async () => {
   assert.equal(m.total.junk, undefined)
   assert.deepEqual([m.workers[0].worker, m.workers[0].run_ms_p50], ['quick', 1000])
   assert.equal((await get(A('metrics'), '?hours=0')).statusCode, 400)
+})
+
+test('adminTaskRow: additive fields (parent_task_id, workspace, node, created_by, reply_to, last_activity_at, todos, error.summary) and PHASES', () => {
+  assert.ok(PHASES.includes('suspended') && PHASES.includes('stale'))
+  const row = adminTaskRow({
+    task_id: 't-sub',
+    parent_task_id: 't-root',
+    workspace: 'dsh-warroom',
+    node: 'mydesk',
+    created_by: 'dsh-cloud',
+    reply_to: 'cloud',
+    status: 'suspended',
+    phase: 'suspended',
+    message: '[3/7] 编写测试',
+    created_at: '2026-11-22T10:00:00.000Z',
+    updated_at: '2026-11-22T10:05:00.000Z',
+    session_updated_at: '2026-11-22T10:09:00.000Z',
+    result: {
+      status: 'failed',
+      error: { code: 'API', message: '<!DOCTYPE html><title>520: Web server is returning an unknown error</title></html>', retryable: false },
+    },
+  })
+  assert.equal(row.parent_task_id, 't-root')
+  assert.equal(row.workspace, 'dsh-warroom')
+  assert.equal(row.node, 'mydesk')
+  assert.equal(row.created_by, 'dsh-cloud')
+  assert.equal(row.reply_to, 'cloud')
+  assert.equal(row.status, 'suspended')
+  assert.equal(row.phase, 'suspended')
+  assert.equal(row.last_activity_at, '2026-11-22T10:09:00.000Z')
+  assert.deepEqual(row.todos, { done: 3, total: 7, current: '编写测试', ratio: '3/7' })
+  assert.equal(row.result.error.summary, '模型网关 520（上游临时异常），可重试')
+
+  const rowFromCtx = adminTaskRow({
+    task_id: 't-ctx',
+    context: { todos: { done: 2, total: 4, current: '跑单测' } },
+  })
+  assert.deepEqual(rowFromCtx.todos, { done: 2, total: 4, current: '跑单测', ratio: '2/4' })
+})
+
+test('adminOverview: leader metadata from hub or leaderControl', async () => {
+  const ov = adminOverview(
+    { ...HUB_OVERVIEW, leader: 'dsh-cloud', leader_online: true },
+    { leaderId: 'dsh-local', selfRole: 'follower', controllerId: 'dsh-local', profile: 'desktop' },
+  )
+  assert.equal(ov.leader, 'dsh-cloud')
+  assert.equal(ov.leader_online, true)
+  assert.equal(ov.self_role, 'follower')
+  assert.equal(ov.self_controller, 'dsh-local')
+  assert.equal(ov.self_profile, 'desktop')
+
+  const ovFallback = adminOverview(HUB_OVERVIEW, { leaderId: 'dsh-cloud', leaderOnline: false, selfRole: 'leader', controllerId: 'dsh-cloud', profile: 'cloud' })
+  assert.equal(ovFallback.leader, 'dsh-cloud')
+  assert.equal(ovFallback.leader_online, false)
+  assert.equal(ovFallback.self_role, 'leader')
+})
+
+test('batch: POST /admin/batch runs cancel/ack/retry with partial failure reporting and validation', async () => {
+  const { route, calls } = setup({
+    ...ROUTES,
+    'POST /v1/ctl/cancel': (c) => (c.json.task_id === 't2'
+      ? { status: 403, body: { error: { code: 'not-creator', message: 'not yours' } } }
+      : { body: { task: { task_id: c.json.task_id, status: 'cancelled' } } }),
+    'POST /v1/ctl/ack': (c) => ({ body: { task: { task_id: c.json.task_id, acknowledged: true } } }),
+    'POST /v1/ctl/retry': (c) => ({ body: { task: { task_id: c.json.task_id, status: 'pending' } } }),
+  })
+  const batch = route(A('batch'))
+  assert.equal((await callRoute(batch, { method: 'GET' })).statusCode, 405)
+  assert.equal((await callRoute(batch, { method: 'POST', headers: { 'content-type': 'text/plain' }, body: '{}' })).statusCode, 415)
+  assert.equal((await callRoute(batch, { method: 'POST', headers: jsonHeaders(), body: { action: 'drop', task_ids: ['t1'] } })).statusCode, 400)
+  assert.equal((await callRoute(batch, { method: 'POST', headers: jsonHeaders(), body: { action: 'cancel', task_ids: [] } })).statusCode, 400)
+  assert.equal((await callRoute(batch, { method: 'POST', headers: jsonHeaders(), body: { action: 'cancel', task_ids: ['../bad'] } })).statusCode, 400)
+  assert.equal(calls.length, 0)
+
+  const res = await callRoute(batch, {
+    method: 'POST',
+    headers: jsonHeaders(),
+    body: { action: 'cancel', task_ids: ['t1', 't2', 't3'], reason: '批量清理' },
+  })
+  assert.equal(res.statusCode, 200)
+  const body = res.json()
+  assert.deepEqual(body.ok.sort(), ['t1', 't3'])
+  assert.deepEqual(body.failed, [{ task_id: 't2', code: 'not-creator', message: 'not yours' }])
+  assert.equal(calls.find(c => c.json.task_id === 't1').json.reason, '批量清理')
+
+  const ackRes = await callRoute(batch, { method: 'POST', headers: jsonHeaders(), body: { action: 'ack', task_ids: ['t1'] } })
+  assert.deepEqual(ackRes.json(), { ok: ['t1'], failed: [] })
+
+  const retryRes = await callRoute(batch, { method: 'POST', headers: jsonHeaders(), body: { action: 'retry', task_ids: ['t1'] } })
+  assert.deepEqual(retryRes.json(), { ok: ['t1'], failed: [] })
+})
+
+test('leader/takeover and leader/release routes invoke leaderControl and reflect in overview', async () => {
+  const base = makeClient(ROUTES)
+  const logger = fakeLogger()
+  let taken = false
+  const leaderControl = {
+    status: () => ({ leaderId: taken ? 'dsh-test' : 'dsh-cloud', selfRole: taken ? 'leader' : 'follower', controllerId: 'dsh-test', profile: 'desktop' }),
+    takeover: async (reason) => { taken = true; return { role: 'leader', leader: 'dsh-test', local_override: true, reason } },
+    release: async () => { taken = false; return { role: 'follower', leader: 'dsh-cloud' } },
+  }
+  const { adminRoutes } = createRoutes({ client: base.client, logger, profile: 'desktop', leaderControl })
+  const ov1 = (await callRoute(findRoute(adminRoutes, A('overview')), { method: 'GET' })).json()
+  assert.equal(ov1.self_role, 'follower')
+  assert.equal(ov1.leader, 'dsh-cloud')
+
+  const takeRes = await callRoute(findRoute(adminRoutes, A('leader/takeover')), { method: 'POST', headers: jsonHeaders(), body: { reason: 'cloud offline' } })
+  assert.equal(takeRes.statusCode, 200)
+  assert.deepEqual(takeRes.json(), { role: 'leader', leader: 'dsh-test', local_override: true })
+
+  const ov2 = (await callRoute(findRoute(adminRoutes, A('overview')), { method: 'GET' })).json()
+  assert.equal(ov2.self_role, 'leader')
+  assert.equal(ov2.leader, 'dsh-test')
+
+  const relRes = await callRoute(findRoute(adminRoutes, A('leader/release')), { method: 'POST', headers: jsonHeaders(), body: {} })
+  assert.equal(relRes.statusCode, 200)
+  assert.deepEqual(relRes.json(), { role: 'follower', leader: 'dsh-cloud' })
 })

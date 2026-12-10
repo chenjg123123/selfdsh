@@ -3,7 +3,7 @@
  * catch-up, and hub events turned into 聊天对话 lines.
  */
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -88,7 +88,11 @@ test('stage and line of router rows', () => {
   assert.equal(stageOf(row('a', 'blocked')), 'blocked')
   assert.equal(stageOf(row('a', 'done')), undefined)
   assert.equal(lineOf(row('a', 'running', { todos: { ratio: '2/5', current: '写测试' } })), '2/5 写测试')
-  assert.equal(lineOf(row('a', 'running', { activity: { lastTool: 'bash' } })), '正在用 bash')
+  assert.equal(lineOf(row('a', 'running', { todos: { done: 3, total: 7, current: '编写测试' } })), '[3/7] 编写测试')
+  assert.equal(lineOf(row('a', 'running', { activity: { lastTool: 'bash' } })), '进行中', 'tool calls go to session log, not hub progress line')
+  assert.equal(lineOf(row('a', 'queued', { activity: { lastTool: 'bash' } })), '排队中')
+  assert.equal(lineOf(row('a', 'suspended', { suspendReason: '等待审批' })), '已挂起：等待审批')
+  assert.equal(lineOf(row('a', 'suspended', { waitingOn: ['t1', 't2'] })), '已挂起：t1、t2')
   assert.equal(lineOf(row('a', 'blocked', { resumeNote: '需要密钥' })), '等你处理：需要密钥')
 })
 
@@ -550,4 +554,245 @@ test('stall: open tasks are listed per state, so older ones are checked too', as
   s.client.listTasks = async ({ status, limit } = {}) => { asked.push([status, limit]); return [] }
   await s.sync.stallOnce()
   assert.deepEqual(asked, [['running', 200], ['accepted', 200]])
+})
+
+test('P0: empty board closes orphaned hub tasks when router is ready or snap.partitions is present', async (t) => {
+  const s = await setup(t, { rows: [row('a', 'running')] })
+  s.board.partitions = ['web']
+  await s.sync.mirrorOnce()
+  s.board.tasks = []
+  await s.sync.mirrorOnce()
+  assert.deepEqual(s.client.of('cancel'), [], 'first miss starts timer')
+  s.tick(11 * 60_000)
+  await s.sync.mirrorOnce()
+  assert.deepEqual(s.client.of('cancel'), [['cancel', 'local_web_a']])
+  assert.equal(s.sync.state.tasks.a, undefined)
+})
+
+test('P0 reapOnce: own-profile orphan reconciliation (even with wiped state) + leader 24h offline cleanup + 403 skip', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-reap-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const client = fakeClient()
+  const cancelCalls = []
+  const cancelledSet = new Set()
+  client.cancel = async (id, reason) => {
+    cancelCalls.push([id, reason])
+    if (id === 'local_other_refused') throw new HubError(403, 'not-creator', 'not yours', { fromHub: true })
+    cancelledSet.add(id)
+    return {}
+  }
+  let clock = Date.parse('2026-11-26T10:00:00Z')
+  const staleAt = new Date(clock - 30 * 3600_000).toISOString()
+  const freshAt = new Date(clock - 2 * 3600_000).toISOString()
+  client.listTasks = async ({ status } = {}) => {
+    if (status === 'running') {
+      return [
+        { task_id: 'local_web_ghost', status: 'running', origin: { kind: 'local' }, dsh_profile: 'web', updated_at: freshAt },
+        { task_id: 'local_web_alive', status: 'running', origin: { kind: 'local' }, dsh_profile: 'web', updated_at: freshAt },
+        { task_id: 'local_other_stale', status: 'running', origin: { kind: 'local' }, dsh_profile: 'desktop', quiet: true, updated_at: staleAt },
+        { task_id: 'local_other_refused', status: 'running', origin: { kind: 'local' }, dsh_profile: 'desktop', quiet: true, updated_at: staleAt },
+        { task_id: 'local_other_fresh', status: 'running', origin: { kind: 'local' }, dsh_profile: 'desktop', quiet: true, updated_at: freshAt },
+      ].filter(t => !cancelledSet.has(t.task_id))
+    }
+    return []
+  }
+  const board = { tasks: [row('alive', 'running')], partitions: ['web'] }
+  const sync = createSync({
+    client,
+    logger: fakeLogger(),
+    profile: 'web',
+    stateFile: join(dir, 'sync-web.json'),
+    router: () => ({ snapshot: async () => board }),
+    getRole: () => ({ role: 'leader', leaderId: 'dsh-home' }),
+    now: () => clock,
+    options: { reapOfflineHours: 24 },
+  })
+
+  // First pass: ghost starts orphan timer; stale offline is reaped immediately; refused is remembered.
+  const r1 = await sync.reapOnce()
+  assert.deepEqual(r1.reaped, ['local_other_stale'])
+  assert.ok(sync.state.hubOrphans.local_web_ghost !== undefined)
+  assert.ok(sync.state.reapRefused.local_other_refused !== undefined)
+
+  // Second pass after 11 min: ghost is cancelled; refused is NOT retried!
+  clock += 11 * 60_000
+  const callsBefore = cancelCalls.length
+  const r2 = await sync.reapOnce()
+  assert.deepEqual(r2.reaped, ['local_web_ghost'])
+  const newCalls = cancelCalls.slice(callsBefore)
+  assert.deepEqual(newCalls.map(c => c[0]), ['local_web_ghost'])
+})
+
+test('P1 exchange bridge: claimExchangeOnce -> dispatchRemote -> progress/result to outbox without duplicate registerLocal, plus ABORTED.json', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-ex-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const exDir = join(dir, 'exchange')
+  await mkdir(join(exDir, 'inbox', 'task_cloud_1'), { recursive: true })
+  await mkdir(join(exDir, 'inbox', 'task_worker_only'), { recursive: true })
+  await writeFile(join(exDir, 'inbox', 'task_cloud_1', 'task.json'), JSON.stringify({
+    task_id: 'task_cloud_1',
+    agent: 'dsh-mydesk',
+    title: '远程查日志',
+    instruction: '检查本地日志',
+    workspace: 'dsh-warroom',
+    priority: 'high',
+    context: { partition: 'warroom' },
+  }))
+  await writeFile(join(exDir, 'inbox', 'task_worker_only', 'task.json'), JSON.stringify({
+    task_id: 'task_worker_only',
+    agent: 'quick-mydesk',
+    title: '给 worker 的',
+    instruction: '不要接',
+  }))
+
+  const client = fakeClient()
+  const dispatched = []
+  const cancelled = []
+  const board = { tasks: [], partitions: ['warroom'] }
+  const router = {
+    snapshot: async () => board,
+    dispatchRemote: async (spec) => {
+      dispatched.push(spec)
+      board.tasks.push(row('r1', 'running', { hubTaskId: spec.hubTaskId, todos: { done: 1, total: 2, current: '读日志' }, sessionId: 'sess1' }))
+      return { id: 'r1' }
+    },
+    cancelTask: async (rowId, reason) => { cancelled.push([rowId, reason]) },
+  }
+  const sync = createSync({
+    client,
+    logger: fakeLogger(),
+    profile: 'desktop',
+    stateFile: join(dir, 'sync-desktop.json'),
+    router: () => router,
+    sessions: () => ({
+      readSession: async () => ({
+        events: [{ type: 'assistant/message', seq: 1, time: 1000, data: { message: { role: 'assistant', content: '正在分析' } } }],
+      }),
+    }),
+    now: () => Date.parse('2026-11-26T10:00:00Z'),
+    options: { exchangeDir: exDir },
+  })
+
+  // mirrorOnce claims eligible task_cloud_1 (ignoring task_worker_only), writes progress & session, NEVER calls registerLocal!
+  await sync.mirrorOnce()
+  assert.equal(dispatched.length, 1)
+  assert.equal(dispatched[0].hubTaskId, 'task_cloud_1')
+  assert.equal(client.of('register').length, 0, 'remote-claimed task must NOT register duplicate local_* mirror')
+  const claim = JSON.parse(await readFile(join(exDir, 'working', 'task_cloud_1', 'claim.json'), 'utf8'))
+  assert.equal(claim.by, 'dsh-router')
+  const prog = await readFile(join(exDir, 'working', 'task_cloud_1', 'progress.jsonl'), 'utf8')
+  assert.match(prog, /\[1\/2\] 读日志/)
+  const sess = await readFile(join(exDir, 'working', 'task_cloud_1', 'session.jsonl'), 'utf8')
+  assert.match(sess, /正在分析/)
+
+  // Complete the task -> writes outbox/task_cloud_1/result.json atomically
+  board.tasks = [row('r1', 'done', { hubTaskId: 'task_cloud_1', result: '查完了，没异常', sessionId: 'sess1' })]
+  await sync.mirrorOnce()
+  assert.equal(client.of('register').length, 0)
+  const resDoc = JSON.parse(await readFile(join(exDir, 'outbox', 'task_cloud_1', 'result.json'), 'utf8'))
+  assert.equal(resDoc.task_id, 'task_cloud_1')
+  assert.equal(resDoc.status, 'completed')
+  assert.equal(resDoc.summary, '查完了，没异常')
+  assert.deepEqual(resDoc.outputs, [])
+  assert.ok(resDoc.completed_at)
+
+  // Test ABORTED.json propagation on a second claimed task
+  await mkdir(join(exDir, 'inbox', 'task_abort_2'), { recursive: true })
+  await writeFile(join(exDir, 'inbox', 'task_abort_2', 'task.json'), JSON.stringify({
+    task_id: 'task_abort_2',
+    agent: 'worker-x',
+    title: '可取消',
+    instruction: 'run',
+    context: { delegate_to_dsh: true },
+  }))
+  board.tasks = []
+  router.dispatchRemote = async (spec) => ({ id: 'r2' })
+  await sync.claimExchangeOnce()
+  await writeFile(join(exDir, 'working', 'task_abort_2', 'ABORTED.json'), '{"reason":"cancelled"}')
+  const ab = await sync.claimExchangeOnce()
+  assert.equal(ab.aborted, 1)
+  assert.deepEqual(cancelled, [['r2', '云端已取消']])
+})
+
+test('P2 leader stream: receives remote completions/failures/questions without noisy progress spam, and pushes role to router', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-leader-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const client = fakeClient()
+  const notices = []
+  const roleUpdates = []
+  const router = {
+    snapshot: async () => ({ tasks: [] }),
+    notice: line => notices.push(line),
+    setCoordinationRole: info => roleUpdates.push(info),
+  }
+  const sync = createSync({
+    client,
+    logger: fakeLogger(),
+    profile: 'cloud',
+    stateFile: join(dir, 'sync-cloud.json'),
+    router: () => router,
+    getRole: () => ({ role: 'leader', leaderId: 'dsh-home', takenOver: false }),
+    now: () => Date.parse('2026-11-26T10:00:00Z'),
+  })
+  sync.notifyRoleChange()
+  assert.equal(roleUpdates.length, 1)
+  assert.equal(roleUpdates[0].role, 'leader')
+
+  sync.state.cursor = 0
+  client.tasks.local_desktop_t1 = {
+    task_id: 'local_desktop_t1',
+    title: '桌面构建',
+    agent: 'dsh-self',
+    status: 'completed',
+    attempts: 1,
+    result: { status: 'completed', summary: '构建通过' },
+  }
+  client.feed = {
+    next: 5,
+    latest: 5,
+    reset: false,
+    events: [
+      { seq: 1, kind: 'registered', task_id: 'local_desktop_t1', title: '桌面构建', origin: 'local', created_by: 'dsh-local', dsh_profile: 'desktop' },
+      { seq: 2, kind: 'progress', stage: 'step', message: '编译中', task_id: 'local_desktop_t1', title: '桌面构建', origin: 'local', created_by: 'dsh-local', dsh_profile: 'desktop' },
+      { seq: 3, kind: 'completed', task_id: 'local_desktop_t1', title: '桌面构建', origin: 'local', created_by: 'dsh-local', dsh_profile: 'desktop', attempt: 1 },
+      { seq: 4, kind: 'completed', task_id: 'local_cloud_own', title: '自己的镜像', origin: 'local', created_by: 'dsh-home', dsh_profile: 'cloud', attempt: 1 },
+    ],
+  }
+  await sync.streamOnce(0)
+  // Leader polls whole hub (no inbox=mine filter)
+  assert.deepEqual(client.of('events').at(-1), ['events', 0, 0, undefined, undefined])
+  // Only remote completion arrived; own mirror & remote registered/progress were filtered out
+  assert.deepEqual(notices, ['「桌面构建」 完成：构建通过（全文：task_get local_desktop_t1）'])
+})
+
+test('P3: resultLineOf cleans Cloudflare HTML errors; streamOnce aggregates >=3 plain progress lines while keeping finals immediate', async (t) => {
+  const cfLine = resultLineOf({
+    task_id: 't_cf',
+    title: '生成报告',
+    agent: 'claude',
+    status: 'failed',
+    attempts: 1,
+    result: { error: { code: 'API', message: '<!DOCTYPE html><title>520: Web server is returning an unknown error</title></html>' } },
+  })
+  assert.equal(cfLine, '「生成报告」（claude） 失败：模型网关 520（上游临时异常），可重试（全文：task_get t_cf）')
+
+  const s = await setup(t)
+  s.sync.state.cursor = 0
+  s.client.tasks.t_done = { task_id: 't_done', title: '完成项', agent: 'w1', status: 'completed', attempts: 1, result: { summary: '全部就绪' } }
+  s.client.feed = {
+    next: 4,
+    latest: 4,
+    reset: false,
+    events: [
+      mail({ seq: 1, kind: 'progress', stage: 'step', message: '[1/3] 步一', task_id: 'p1', title: '任务一', agent: 'w1' }),
+      mail({ seq: 2, kind: 'progress', stage: 'step', message: '[2/3] 步二', task_id: 'p2', title: '任务二', agent: 'w1' }),
+      mail({ seq: 3, kind: 'progress', stage: 'step', message: '[1/2] 步三', task_id: 'p3', title: '任务三', agent: 'w1' }),
+      mail({ seq: 4, kind: 'completed', task_id: 't_done', title: '完成项', agent: 'w1', attempt: 1 }),
+    ],
+  }
+  await s.sync.streamOnce(0)
+  assert.equal(s.notices.length, 2)
+  assert.equal(s.notices[0], '「完成项」（w1） 完成：全部就绪（全文：task_get t_done）')
+  assert.match(s.notices[1], /^进展汇总（3 项）：/)
+  assert.ok(s.notices[1].includes('任务一') && s.notices[1].includes('任务二') && s.notices[1].includes('任务三'))
 })

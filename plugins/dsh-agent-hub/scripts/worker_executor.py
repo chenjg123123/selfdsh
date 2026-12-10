@@ -236,6 +236,97 @@ def truncate(text, limit):
     return f"{text[:head]}\n... [{len(text) - limit} chars truncated] ...\n{text[-tail:]}"
 
 
+_HTML_ERR_RE = re.compile(r"<!DOCTYPE\s+html|<html\b|<head\b|<body\b", re.I)
+_STATUS_5XX_NAMED_RE = re.compile(r"(?:Status|HTTP|Error(?:\s+code)?)\s*[:=]?\s*(5\d{2})\b", re.I)
+_STATUS_5XX_TITLE_RE = re.compile(r"<title>[^<]*\b(5\d{2})\b", re.I)
+_STATUS_5XX_CODE_RE = re.compile(r"\b(520|521|522|524|502|503|504)\b")
+_GATEWAY_TEXT_RE = re.compile(r"\b(?:Bad Gateway|Gateway Timeout|Web server is returning an unknown error|Cloudflare)\b", re.I)
+_RATE_LIMIT_RE = re.compile(r"\b429\b|rate[\s_-]?limit|too\s+many\s+requests", re.I)
+_AUTH_RE = re.compile(r"\b(?:401|403)\b|unauthorized|invalid[\s_-]?api[\s_-]?key|oauth|token[\s_-]?expired", re.I)
+_TIMEOUT_RE = re.compile(r"EXEC_TIMEOUT|ETIMEDOUT(?:_HUB)?|\btimed?\s*out\b|deadline[\s_-]?exceeded|\btimeout\b", re.I)
+_NETWORK_RE = re.compile(r"ECONNREFUSED|ENOTFOUND|ECONNRESET|EAI_AGAIN|hub-unreachable|\bproxy\b", re.I)
+_WORKSPACE_RE = re.compile(r"WORKSPACE_MISSING|WORKSPACE_NOT_SPECIFIED", re.I)
+_GENERIC_ERR_CODES = frozenset({"NONE", "ERROR", "UNKNOWN", "LOCAL_FAILED", "EXECUTOR_ERROR", "FAILED"})
+
+
+def _extract_5xx_status(text):
+    for rx in (_STATUS_5XX_NAMED_RE, _STATUS_5XX_TITLE_RE, _STATUS_5XX_CODE_RE):
+        m = rx.search(text)
+        if m:
+            return m.group(1)
+    return None
+
+
+def _strip_html_first_line(text, limit=140):
+    cleaned = re.sub(r"<script[\s\S]*?</script>", " ", text, flags=re.I)
+    cleaned = re.sub(r"<style[\s\S]*?</style>", " ", cleaned, flags=re.I)
+    cleaned = re.sub(r"<[^>]+>", " ", cleaned)
+    for raw_line in cleaned.splitlines():
+        line = re.sub(r"\s+", " ", raw_line).strip()
+        if line:
+            return line if len(line) <= limit else line[: limit - 1] + "…"
+    return ""
+
+
+def classify_error_message(code, message):
+    """Classify a raw error code + message into a concise single-line summary.
+
+    Detects raw HTML / upstream 5xx / Cloudflare responses, 429 rate limits,
+    auth errors, timeouts, network failures, and missing workspaces.
+    """
+    code_str = str(code or "").strip()
+    raw = scrub(str(message or ""))
+    raw_stripped = raw.strip()
+    combined = f"{code_str} {raw}".strip()
+    is_html = bool(_HTML_ERR_RE.search(raw))
+
+    def build(category, summary, retryable):
+        has_raw = bool(raw_stripped) and (
+            is_html or "\n" in raw_stripped or len(raw_stripped) > 140 or raw_stripped != summary
+        )
+        return {
+            "category": category,
+            "summary": summary,
+            "retryable": bool(retryable),
+            "has_raw": has_raw,
+            "is_html": is_html,
+        }
+
+    if is_html or _STATUS_5XX_CODE_RE.search(combined) or _GATEWAY_TEXT_RE.search(combined):
+        status = _extract_5xx_status(combined)
+        summary = f"模型网关 {status}（上游临时异常），可重试" if status else "上游服务 5xx 临时异常，可重试"
+        return build("upstream_5xx", summary, True)
+
+    if _RATE_LIMIT_RE.search(combined):
+        return build("rate_limit", "触发限流（429），稍后可重试", True)
+
+    if _AUTH_RE.search(combined):
+        return build("auth", "鉴权失败（需检查令牌或登录状态）", False)
+
+    if _TIMEOUT_RE.search(combined):
+        return build("timeout", "执行超时，可重试或调大时限", True)
+
+    if _NETWORK_RE.search(combined):
+        return build("network", "网络连接失败，可重试", True)
+
+    if _WORKSPACE_RE.search(combined):
+        return build("workspace", "工作区未配置或路径不存在", False)
+
+    first_line = _strip_html_first_line(raw, 140)
+    meaningful_code = bool(code_str) and code_str.upper() not in _GENERIC_ERR_CODES
+    if first_line:
+        if meaningful_code and code_str.lower() not in first_line.lower():
+            candidate = f"{code_str}: {first_line}"
+            summary = candidate if len(candidate) <= 140 else candidate[:139] + "…"
+        else:
+            summary = first_line
+    elif meaningful_code:
+        summary = code_str[:140]
+    else:
+        summary = ""
+    return build("unknown", summary, False)
+
+
 def parse_env_text(text):
     """worker/.env -> dict, same rules as agent_client.parse_env_text (comments, export, quotes)."""
     out = {}
@@ -887,7 +978,20 @@ class Executor:
             write_atomic(os.path.join(dest, "summary.md"), files["summary.md"])
         body = {"status": result.get("status"), "summary": result.get("summary", "")}
         if result.get("error"):
-            body["error"] = result["error"]
+            err = dict(result["error"])
+            raw_msg = str(err.get("message") or "")
+            info = classify_error_message(err.get("code"), raw_msg)
+            if info["summary"]:
+                err["summary"] = info["summary"]
+            if info["is_html"] and raw_msg.strip():
+                if "output.txt" not in (files or {}):
+                    write_atomic(os.path.join(dest, "output.txt"), scrub(raw_msg) + "\n")
+                err["message"] = info["summary"] or truncate(_strip_html_first_line(raw_msg, 400), 400)
+                if _HTML_ERR_RE.search(body.get("summary") or ""):
+                    body["summary"] = f"{body.get('status')}: {err.get('code')}: {err['message']}"
+            else:
+                err["message"] = truncate(raw_msg, 1800)
+            body["error"] = err
         if result.get("needs_input"):
             body["needs_input"] = result["needs_input"]
         body["executor"] = {"version": EXECUTOR_VERSION, "action": (result.get("meta") or {}).get("action"),

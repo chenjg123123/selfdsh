@@ -15,7 +15,7 @@
  * @module host-agent-hub/tools
  */
 
-import { HubError } from './hub-client.js'
+import { HubError, resolveLeaderRole } from './hub-client.js'
 import { DEFAULT_ROLE, NEEDS, ROLES, agentRole, roleDuties, roleRefusal } from './roles.js'
 
 const objectSchema = { type: 'object' }
@@ -71,6 +71,7 @@ export const TOOL_NAMES = [
   'agent_provision', 'agent_revoke', 'agent_list', 'agent_requests', 'agent_approve', 'agent_reject',
   'task_dispatch', 'task_list', 'task_session', 'task_ack', 'task_answer', 'task_timeline', 'task_metrics', 'task_get', 'task_cancel', 'task_retry',
   'fallback_list', 'fallback_take', 'fallback_submit',
+  'leader_status',
 ]
 
 /**
@@ -89,9 +90,9 @@ async function run(client, fn) {
 }
 
 /**
- * @param {{ client: ReturnType<typeof import('./hub-client.js').createHubClient> }} deps
+ * @param {{ client: ReturnType<typeof import('./hub-client.js').createHubClient>, profile?: string, leaderControl?: any }} deps
  */
-export function createTools({ client, profile }) {
+export function createTools({ client, profile, leaderControl }) {
   const tools = []
   const define = def => tools.push({
     isConcurrencySafe: () => false,
@@ -175,14 +176,14 @@ export function createTools({ client, profile }) {
 
   define({
     name: 'task_dispatch',
-    description: 'Send a task to a worker id or pool:<capability>. Instruction must stand alone. depends_on chains tasks; upstream outputs become inputs. fallback_in_seconds 0 = nobody can take it now: do it yourself (fallback_take). '
+    description: 'Send a task to a worker id, pool:<capability>, or another DSH (dsh:<profile> / dsh-<machine>). Instruction must stand alone. depends_on chains tasks; upstream outputs become inputs. fallback_in_seconds 0 = nobody can take it now: do it yourself (fallback_take). '
       + 'Dispatch by role (agent_list shows each worker\'s duties): a coder only edits code and is refused any task that runs tests, commands or git. '
       + 'Work that edits AND tests/commits is two tasks: the edit to a coder (needs ["code"]), then the tests and git to a worker (needs ["test","git"], depends_on the edit; its changes.patch arrives as an input). '
       + 'Never send one worker the whole chain when a coder is online, and never do the work yourself while a worker can take it.',
     parameters: {
       required: ['agent', 'title', 'instruction'],
       properties: {
-        agent: { type: 'string', description: 'Worker id or pool:<capability>.' },
+        agent: { type: 'string', description: 'Worker id, pool:<capability>, or cross-device DSH target (dsh:<profile> or dsh-<machine>).' },
         capability: { type: 'string', description: 'Which of the worker\'s capabilities to use.' },
         title: str,
         instruction: str,
@@ -242,6 +243,16 @@ export function createTools({ client, profile }) {
       if (refusal !== undefined) throw new HubError(400, refusal.code, refusal.message)
       // Answers come back to this DSH (this profile), not to every DSH on the hub.
       if (profile !== undefined && task.reply_to === undefined) task.reply_to = profile
+      // When a follower dispatches, CC the current leader so it can track cross-device tasks.
+      const leaderMeta = typeof leaderControl?.status === 'function'
+        ? leaderControl.status()
+        : (client.config?.role === 'follower' ? { selfRole: 'follower', leaderId: client.config.leader } : undefined)
+      if (leaderMeta?.selfRole === 'follower' && typeof leaderMeta.leaderId === 'string' && leaderMeta.leaderId !== '') {
+        const existingCtx = task.context && typeof task.context === 'object' && !Array.isArray(task.context) ? task.context : {}
+        if (existingCtx.cc_leader === undefined) {
+          task.context = { ...existingCtx, cc_leader: leaderMeta.leaderId }
+        }
+      }
       const created = await client.dispatch(task)
       if (typeof replaces !== 'string' || replaces.trim() === '') return created
       // The task it replaces leaves 等你回复 now, not when its expiry comes round.
@@ -393,6 +404,47 @@ export function createTools({ client, profile }) {
       task_id: raw.task_id, status: raw.status, summary: raw.summary,
       files: (raw.files ?? []).map(f => ({ name: f.name, base64: Buffer.from(String(f.text), 'utf8').toString('base64') })),
     }),
+  })
+
+  define({
+    name: 'leader_status',
+    description: 'Current multi-DSH coordination role (leader or follower), leader controller id, and summary of connected agents.',
+    parameters: { properties: {} },
+    isConcurrencySafe: () => true,
+    async execute() {
+      const agents = await client.listAgents()
+      const list = Array.isArray(agents) ? agents : []
+      const online = list.filter(a => a?.online === true)
+      const byRole = {}
+      for (const a of list) {
+        const r = agentRole(a)
+        byRole[r] = (byRole[r] ?? 0) + 1
+      }
+      const meta = typeof leaderControl?.status === 'function'
+        ? leaderControl.status()
+        : resolveLeaderRole({
+            role: client.config?.role,
+            leader: client.config?.leader,
+            controllerId: client.config?.controllerId,
+            profile,
+          })
+      const role = meta.selfRole ?? meta.role ?? 'follower'
+      const leader = meta.leaderId ?? client.config?.leader ?? 'dsh-cloud'
+      return {
+        role,
+        leader,
+        controller_id: client.config?.controllerId ?? '',
+        profile: profile ?? 'default',
+        taken_over: meta.takenOver === true,
+        agents_summary: {
+          total: list.length,
+          online: online.length,
+          offline: list.length - online.length,
+          by_role: byRole,
+          online_ids: online.map(a => a.agent_id).filter(Boolean),
+        },
+      }
+    },
   })
 
   return tools

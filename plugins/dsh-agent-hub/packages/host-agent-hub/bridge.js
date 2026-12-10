@@ -43,6 +43,7 @@
  * @module host-agent-hub/bridge
  */
 
+import { classifyError } from './error-format.js'
 import { CONFIG_CODES, HubError, ID_RE, POOL_RE, TASK_ID_RE } from './hub-client.js'
 import { DEFAULT_ROLE, ROLES } from './roles.js'
 
@@ -143,7 +144,50 @@ export function adminAgent(a) {
 
 function adminError(error) {
   if (!plainObject(error)) return undefined
-  return { code: text(error.code, 64), message: text(error.message, 2000), retryable: error.retryable === true }
+  const code = text(error.code, 64)
+  const message = text(error.message, 2000)
+  const retryable = error.retryable === true
+  const summary = classifyError(code, message, retryable).summary
+  return { code, message, retryable, summary }
+}
+
+function newestIso(...values) {
+  let bestMs = -Infinity
+  let bestStr
+  for (const v of values) {
+    if (typeof v !== 'string') continue
+    const s = v.trim()
+    if (s === '') continue
+    const parsed = Date.parse(s)
+    if (Number.isFinite(parsed) && parsed > bestMs) {
+      bestMs = parsed
+      bestStr = text(s, 64)
+    }
+  }
+  return bestStr
+}
+
+function adminTodos(t) {
+  const raw = plainObject(t?.todos) ? t.todos : (plainObject(t?.context?.todos) ? t.context.todos : undefined)
+  if (raw !== undefined) {
+    const done = int(raw.done)
+    const total = int(raw.total)
+    const current = clean(raw.current, 200)
+    const ratio = text(raw.ratio, 32) ?? (done !== undefined && total !== undefined ? `${done}/${total}` : undefined)
+    if (done !== undefined || total !== undefined || current !== undefined || ratio !== undefined) {
+      return { done, total, current, ratio }
+    }
+  }
+  if (typeof t?.message === 'string') {
+    const m = /^\s*\[(\d+)\/(\d+)\]\s*(.*)$/.exec(t.message)
+    if (m) {
+      const done = Number(m[1])
+      const total = Number(m[2])
+      const current = clean(m[3].trim(), 200) || undefined
+      return { done, total, current, ratio: `${done}/${total}` }
+    }
+  }
+  return undefined
 }
 
 function adminOutputs(result) {
@@ -157,7 +201,7 @@ export const HISTORY_FILTERS = ['hide', 'include', 'only']
 export const ORIGINS = ['controller', 'agent', 'local']
 export const STAGES = ['received', 'started', 'step', 'blocked', 'needs_input', 'uploading']
 /** One phase vocabulary for every task (services/dsh-hub/lib/lifecycle.js). */
-export const PHASES = ['queued', 'claimed', 'running', 'waiting_input', 'blocked', 'completed', 'failed', 'cancelled']
+export const PHASES = ['queued', 'claimed', 'running', 'waiting_input', 'blocked', 'suspended', 'stale', 'completed', 'failed', 'cancelled']
 
 /** Where a task came from: who published it, and for a local one which executor runs it. */
 function adminOrigin(o) {
@@ -169,13 +213,16 @@ function adminOrigin(o) {
 export function adminTaskRow(t) {
   const outputs = adminOutputs(t?.result)
   return {
-    task_id: text(t?.task_id, 96), agent: text(t?.agent, 64), assigned_to: text(t?.assigned_to, 64), type: text(t?.type, 32), title: clean(t?.title, 300),
+    task_id: text(t?.task_id, 96), parent_task_id: text(t?.parent_task_id, 96), agent: text(t?.agent, 64), assigned_to: text(t?.assigned_to, 64), type: text(t?.type, 32), title: clean(t?.title, 300),
+    workspace: text(t?.workspace, 96), node: text(t?.node, 64), created_by: text(t?.created_by, 64), reply_to: text(t?.reply_to, 64),
     capability: text(t?.capability, 48), preferred_agent: text(t?.preferred_agent, 64), sticky_key: text(t?.sticky_key, 128), fallback_by: text(t?.fallback_by, 64),
     status: text(t?.status, 32), priority: text(t?.priority, 16), attempts: int(t?.attempts) ?? 0, progress: num(t?.progress), message: clean(t?.message, 500),
     created_at: text(t?.created_at, 64), lease_until: text(t?.lease_until, 64), depends_on: strings(t?.depends_on),
     // Additive (cloud channel): origin, stage and the expiry view.
     dsh_profile: text(t?.dsh_profile, 64), origin: adminOrigin(t?.origin), stage: oneOf(t?.stage, STAGES),
     updated_at: text(t?.updated_at, 64), finished_at: text(t?.finished_at, 64),
+    last_activity_at: newestIso(t?.last_activity_at, t?.session_updated_at, t?.updated_at, t?.created_at),
+    todos: adminTodos(t),
     acknowledged: t?.acknowledged === true, in_history: t?.in_history === true, quiet: t?.quiet === true,
     session_entries: int(t?.session_entries) ?? 0, session_updated_at: text(t?.session_updated_at, 64),
     // Additive (task lifecycle): the phase, an open question, due time, who saw / put it away.
@@ -267,7 +314,7 @@ export function adminRequest(r) {
 }
 
 /** Overview, re-projected: `{ protocol, agents, task_counts, pending_requests }`. */
-export function adminOverview(o) {
+export function adminOverview(o, meta = {}) {
   const counts = {}
   const raw = plainObject(o?.task_counts) ? o.task_counts : {}
   for (const status of TASK_STATUSES) if (Number.isInteger(raw[status]) && raw[status] >= 0) counts[status] = raw[status]
@@ -284,6 +331,11 @@ export function adminOverview(o) {
     pending_requests: Number.isInteger(o?.pending_requests) ? o.pending_requests : 0,
     fallback_due: Number.isInteger(o?.fallback_due) ? o.fallback_due : 0,
     dormant_agents: Number.isInteger(o?.dormant_agents) ? o.dormant_agents : 0,
+    leader: text(o?.leader, 64) ?? text(meta?.leaderId, 64),
+    leader_online: typeof o?.leader_online === 'boolean' ? o.leader_online : (typeof meta?.leaderOnline === 'boolean' ? meta.leaderOnline : undefined),
+    self_role: oneOf(meta?.selfRole, ['leader', 'follower']),
+    self_controller: text(meta?.controllerId, 64),
+    self_profile: text(meta?.profile, 64),
   }
 }
 
@@ -334,10 +386,10 @@ export function parseTaskQuery(q) {
 }
 
 /**
- * @param {{ client: ReturnType<typeof import('./hub-client.js').createHubClient>, logger?: any, profile?: string }} deps
+ * @param {{ client: ReturnType<typeof import('./hub-client.js').createHubClient>, logger?: any, profile?: string, leaderControl?: any }} deps
  * @returns {{ adminRoutes: any[] }}
  */
-export function createRoutes({ client, logger, profile }) {
+export function createRoutes({ client, logger, profile, leaderControl }) {
   const redact = typeof client?.redact === 'function' ? client.redact : (x => String(x))
 
   /** Read-only admin GET; the caller wraps it in requireLogin. */
@@ -352,7 +404,7 @@ export function createRoutes({ client, logger, profile }) {
   })
 
   const adminRoutes = [
-    adminGet('overview', 'overview', async () => adminOverview(await client.overview())),
+    adminGet('overview', 'overview', async () => adminOverview(await client.overview(), leaderControl?.status?.())),
     adminGet('agents', 'admin-agents', async () => {
       const agents = (await client.listAgents()).map(adminAgent)
       return { generated_at: new Date().toISOString(), online: agents.filter(a => a.online).length, agents }
@@ -461,6 +513,86 @@ export function createRoutes({ client, logger, profile }) {
       sendJson(res, 200, { task: adminTaskRow(await client.answer({ task_id: id, answer, profile })) })
     }),
   })
+  // Batch actions: cancel / ack / retry up to 100 tasks with bounded concurrency of 5.
+  adminRoutes.push({
+    kind: 'exact',
+    path: `${ADMIN_BASE}/batch`,
+    handler: guard(logger, 'admin-batch', redact, async (req, res) => {
+      if (req.method !== 'POST') throw new HubError(405, 'method-not-allowed', 'use POST')
+      if (!String(req.headers?.['content-type'] ?? '').toLowerCase().startsWith('application/json')) {
+        throw new HubError(415, 'unsupported-media-type', 'send application/json')
+      }
+      const body = await readJsonBody(req, 16384)
+      const action = typeof body?.action === 'string' ? body.action.trim() : ''
+      if (!['cancel', 'ack', 'retry'].includes(action)) {
+        throw new HubError(400, 'bad-request', 'action must be one of cancel, ack, retry')
+      }
+      if (!Array.isArray(body?.task_ids) || body.task_ids.length < 1 || body.task_ids.length > 100) {
+        throw new HubError(400, 'bad-request', 'task_ids must be an array of 1..100 task ids')
+      }
+      const ids = []
+      for (const rawId of body.task_ids) {
+        const id = typeof rawId === 'string' ? rawId.trim() : ''
+        if (!TASK_ID_RE.test(id)) throw new HubError(400, 'bad-request', `invalid task_id: ${clean(rawId, 64)}`)
+        ids.push(id)
+      }
+      const reason = typeof body?.reason === 'string' && body.reason.trim() !== '' ? body.reason.trim().slice(0, 500) : undefined
+      const ok = []
+      const failed = []
+      let cursor = 0
+      const workers = Array.from({ length: Math.min(5, ids.length) }, async () => {
+        while (cursor < ids.length) {
+          const id = ids[cursor++]
+          try {
+            if (action === 'cancel') await client.cancel(id, reason || '在调度台上批量取消')
+            else if (action === 'ack') await client.acknowledge(id)
+            else await client.retry(id)
+            ok.push(id)
+          } catch (error) {
+            const code = error instanceof HubError ? error.code : 'internal'
+            const message = error instanceof HubError ? clean(redact(error.message), 500) : 'internal error'
+            failed.push({ task_id: id, code, message })
+          }
+        }
+      })
+      await Promise.all(workers)
+      sendJson(res, 200, { ok, failed })
+    }),
+  })
+  // Leader takeover / release for multi-DSH coordination.
+  adminRoutes.push({
+    kind: 'exact',
+    path: `${ADMIN_BASE}/leader/takeover`,
+    handler: guard(logger, 'admin-leader-takeover', redact, async (req, res) => {
+      if (req.method !== 'POST') throw new HubError(405, 'method-not-allowed', 'use POST')
+      if (!String(req.headers?.['content-type'] ?? '').toLowerCase().startsWith('application/json')) {
+        throw new HubError(415, 'unsupported-media-type', 'send application/json')
+      }
+      const body = await readJsonBody(req)
+      if (!leaderControl || typeof leaderControl.takeover !== 'function') {
+        throw new HubError(501, 'not-supported', 'leader control is not configured')
+      }
+      const reason = typeof body?.reason === 'string' && body.reason.trim() !== '' ? body.reason.trim().slice(0, 500) : undefined
+      const out = await leaderControl.takeover(reason)
+      sendJson(res, 200, { role: out.role, leader: out.leader, local_override: out.local_override === true })
+    }),
+  })
+  adminRoutes.push({
+    kind: 'exact',
+    path: `${ADMIN_BASE}/leader/release`,
+    handler: guard(logger, 'admin-leader-release', redact, async (req, res) => {
+      if (req.method !== 'POST') throw new HubError(405, 'method-not-allowed', 'use POST')
+      if (!String(req.headers?.['content-type'] ?? '').toLowerCase().startsWith('application/json')) {
+        throw new HubError(415, 'unsupported-media-type', 'send application/json')
+      }
+      await readJsonBody(req)
+      if (!leaderControl || typeof leaderControl.release !== 'function') {
+        throw new HubError(501, 'not-supported', 'leader control is not configured')
+      }
+      const out = await leaderControl.release()
+      sendJson(res, 200, { role: out.role, leader: out.leader })
+    }),
+  })
   return { adminRoutes }
 }
 
@@ -473,13 +605,13 @@ function smallInt(raw, min, max, name) {
   return n
 }
 
-/** Read a small JSON request body (at most 4 KB). */
-async function readJsonBody(req) {
+/** Read a small JSON request body (default at most 4 KB). */
+async function readJsonBody(req, maxBytes = 4096) {
   const chunks = []
   let size = 0
   for await (const chunk of req) {
     size += chunk.length
-    if (size > 4096) throw new HubError(413, 'too-large', 'request body too large')
+    if (size > maxBytes) throw new HubError(413, 'too-large', 'request body too large')
     chunks.push(chunk)
   }
   const raw = Buffer.concat(chunks).toString('utf8')

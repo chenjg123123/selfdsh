@@ -498,3 +498,55 @@ class RootLockTest(unittest.TestCase):
         import agent_client as ac
         alive, _pid, _detail = ac.executor_lock_status(os.path.join(root, ".executor.lock"))
         self.assertTrue(alive)
+
+
+class ErrorClassificationTest(unittest.TestCase):
+    """Error classification produces clean single-line summaries and keeps raw HTML out of result.json."""
+
+    def test_classify_error_message_categories(self):
+        cf = we.classify_error_message(
+            "API_ERROR",
+            "<!DOCTYPE html><html><head><title>520: Web server is returning an unknown error</title></head><body>Cloudflare</body></html>",
+        )
+        self.assertEqual(cf["category"], "upstream_5xx")
+        self.assertEqual(cf["summary"], "模型网关 520（上游临时异常），可重试")
+        self.assertTrue(cf["retryable"])
+        self.assertTrue(cf["is_html"])
+
+        rl = we.classify_error_message("HTTP", "429 Too Many Requests")
+        self.assertEqual(rl["category"], "rate_limit")
+        self.assertEqual(rl["summary"], "触发限流（429），稍后可重试")
+        self.assertTrue(rl["retryable"])
+
+        au = we.classify_error_message("AUTH", "401 Unauthorized: invalid api key")
+        self.assertEqual(au["category"], "auth")
+        self.assertEqual(au["summary"], "鉴权失败（需检查令牌或登录状态）")
+        self.assertFalse(au["retryable"])
+
+        to = we.classify_error_message("EXEC_TIMEOUT", "command killed after 60s")
+        self.assertEqual(to["category"], "timeout")
+        self.assertEqual(to["summary"], "执行超时，可重试或调大时限")
+        self.assertTrue(to["retryable"])
+
+        ws = we.classify_error_message("WORKSPACE_NOT_SPECIFIED", "no workspace")
+        self.assertEqual(ws["category"], "workspace")
+        self.assertEqual(ws["summary"], "工作区未配置或路径不存在")
+        self.assertFalse(ws["retryable"])
+
+        plain = we.classify_error_message("EXIT_CODE", "pytest failed on test_foo")
+        self.assertEqual(plain["category"], "unknown")
+        self.assertEqual(plain["summary"], "EXIT_CODE: pytest failed on test_foo")
+
+    def test_finish_failed_with_raw_html_writes_summary_and_saves_output_txt(self):
+        ws = mkdtemp()
+        ex = Exchange(ws)
+        self.addCleanup(ex.cleanup)
+        self.addCleanup(shutil.rmtree, ws, True)
+        raw_html = "<!DOCTYPE html><html><head><title>520: Web server is returning an unknown error</title></head><body>CF Ray 999</body></html>"
+        ex.ex.finish_failed("t-html", "UPSTREAM_ERROR", raw_html, time.time())
+        r = ex.result("t-html", "failed")
+        self.assertEqual(r["error"]["summary"], "模型网关 520（上游临时异常），可重试")
+        self.assertNotIn("<!DOCTYPE", r["error"]["message"])
+        self.assertNotIn("<!DOCTYPE", r["summary"])
+        raw_saved = ex.read_file("t-html", "output.txt", "failed")
+        self.assertIn("CF Ray 999", raw_saved)

@@ -174,7 +174,37 @@ export const CONFIG_ENV_KEYS = Object.freeze({
   controllerId: 'DSH_HUB_CONTROLLER_ID',
   proxy: 'DSH_HUB_PROXY',
   caFile: 'DSH_HUB_CAFILE',
+  role: 'DSH_HUB_ROLE',
+  leader: 'DSH_HUB_LEADER',
+  exchangeDir: 'DSH_EXCHANGE',
 })
+
+export const HUB_ROLES = Object.freeze(['leader', 'follower', 'auto'])
+
+/**
+ * Resolve this DSH's coordination role (leader vs follower).
+ *
+ * @param {{ role?: string, leader?: string, controllerId?: string, profile?: string, override?: { leader?: string, profile?: string } }} opts
+ * @returns {{ role: 'leader' | 'follower', leaderId: string, source: 'override' | 'config' | 'auto', takenOver: boolean }}
+ */
+export function resolveLeaderRole({ role, leader, controllerId, profile, override } = {}) {
+  const defaultLeader = (typeof leader === 'string' && leader.trim() !== '') ? leader.trim() : 'dsh-cloud'
+  if (override && typeof override.leader === 'string' && override.leader.trim() !== '') {
+    const ovLeader = override.leader.trim()
+    if (ovLeader === controllerId && (!override.profile || override.profile === profile)) {
+      return { role: 'leader', leaderId: controllerId, source: 'override', takenOver: true }
+    }
+    return { role: 'follower', leaderId: ovLeader, source: 'override', takenOver: false }
+  }
+  if (role === 'leader') {
+    return { role: 'leader', leaderId: controllerId || defaultLeader, source: 'config', takenOver: false }
+  }
+  if (role === 'follower') {
+    return { role: 'follower', leaderId: defaultLeader, source: 'config', takenOver: false }
+  }
+  const isLeader = controllerId === defaultLeader || profile === defaultLeader || profile === 'cloud'
+  return { role: isLeader ? 'leader' : 'follower', leaderId: defaultLeader, source: 'auto', takenOver: false }
+}
 
 /**
  * Complete a bare hub address the way the worker does: no scheme -> https://,
@@ -318,6 +348,28 @@ function resolveState(config = {}, deps = {}) {
   if (proxy.mode === 'invalid') problems.push(proxy.problem)
   else if (proxy.mode !== 'direct' && base?.protocol === 'http:') warnings.push(`${px.label}: proxy is ignored: an http:// hubUrl is a loopback hub, never proxied`)
 
+  // role: optional ('leader' | 'follower' | 'auto', default 'auto'); invalid warns and falls back to 'auto'
+  const rl = pick('role')
+  let role = 'auto'
+  if (rl.from === 'default') sources.role = 'default (auto)'
+  else if (typeof rl.value === 'string' && HUB_ROLES.includes(rl.value.toLowerCase())) role = rl.value.toLowerCase()
+  else warnings.push(`${rl.label} must be one of ${HUB_ROLES.join(', ')}; using auto`)
+
+  // leader: optional controller/profile id of the leader (default 'dsh-cloud')
+  const ld = pick('leader')
+  let leader = 'dsh-cloud'
+  if (ld.from === 'default') sources.leader = 'default (dsh-cloud)'
+  else if (typeof ld.value === 'string' && ld.value !== '') leader = ld.value
+  else warnings.push(`${ld.label} must be a non-empty string; using dsh-cloud`)
+
+  // exchangeDir: optional local worker exchange directory for DSH-to-DSH task bridge
+  const ex = pick('exchangeDir')
+  let exchangeDir
+  if (ex.value !== undefined) {
+    if (typeof ex.value === 'string' && ex.value !== '') exchangeDir = ex.value
+    else warnings.push(`${ex.label} must be a directory path`)
+  }
+
   if (!envFileExists && !isDshEnv && (url.from === 'default' || id.from === 'default')) sources.envFile = `${envFile} (not found)`
   const missing = url.value === undefined || id.value === undefined
   const setupHint = missing
@@ -350,6 +402,9 @@ function resolveState(config = {}, deps = {}) {
     /** 'direct' | 'env' | 'url' (| 'invalid'); `proxy` is the masked URL, never with credentials. */
     proxyMode: proxy.mode,
     proxy: proxy.mode === 'url' ? proxy.proxy.display : proxy.mode === 'env' ? 'env' : undefined,
+    role,
+    leader,
+    exchangeDir,
   }
   return { config: resolved, fileValues, fileWarning, proxySetting: proxy }
 }
@@ -703,5 +758,10 @@ export function createHubClient(options = {}) {
 
     /** `GET /v1/ctl/overview` (for the panel). */
     overview: async () => asObject(await ctlGet('overview')),
+
+    // --- DSH-to-DSH claim & leader coordination (additive; older hubs answer 404) ---
+    claimForDsh: async ({ profile, workspaces, limit } = {}) => asObject(await ctlPost('claim', { profile, workspaces, limit })),
+    leaderTakeover: async ({ profile, reason } = {}) => asObject(await ctlPost('leader/takeover', { profile, reason })),
+    leaderStatus: async () => asObject(await ctlGet('leader')),
   }
 }

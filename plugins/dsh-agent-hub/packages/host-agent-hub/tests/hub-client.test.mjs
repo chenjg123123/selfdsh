@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { CONFIG_CODES, DEFAULT_TIMEOUT_MS, HubError, PROTOCOL, TOKEN_ENV, TOKEN_HEADER, CONFIG_ENV_KEYS, comparablePath, createHubClient, defaultEnvFile, isDshCredentialsFile, normalizeHubUrl, redact, resolveConfig } from '../hub-client.js'
+import { CONFIG_CODES, DEFAULT_TIMEOUT_MS, HubError, PROTOCOL, TOKEN_ENV, TOKEN_HEADER, CONFIG_ENV_KEYS, comparablePath, createHubClient, defaultEnvFile, isDshCredentialsFile, normalizeHubUrl, redact, resolveConfig, resolveLeaderRole } from '../hub-client.js'
 import { CONTROLLER, HUB_URL, TOKEN, assertNoToken, expectHubError, fakeFs, fakeHub, fakeLogger, hermetic, makeClient } from './helpers.mjs'
 
 const ok = body => ({ body })
@@ -518,7 +518,15 @@ const ctlFile = (over = {}) => {
 const fromFile = key => `${CTL_ENV} (${CONFIG_ENV_KEYS[key]})`
 
 test('controller.env alone sets hubUrl, controllerId, proxy and caFile; each source is reported, the token is not', () => {
-  assert.deepEqual(CONFIG_ENV_KEYS, { hubUrl: 'DSH_HUB_URL', controllerId: 'DSH_HUB_CONTROLLER_ID', proxy: 'DSH_HUB_PROXY', caFile: 'DSH_HUB_CAFILE' })
+  assert.deepEqual(CONFIG_ENV_KEYS, {
+    hubUrl: 'DSH_HUB_URL',
+    controllerId: 'DSH_HUB_CONTROLLER_ID',
+    proxy: 'DSH_HUB_PROXY',
+    caFile: 'DSH_HUB_CAFILE',
+    role: 'DSH_HUB_ROLE',
+    leader: 'DSH_HUB_LEADER',
+    exchangeDir: 'DSH_EXCHANGE',
+  })
   const c = resolveConfig({ envFile: CTL_ENV }, hermetic({ fs: fakeFs({ [CTL_ENV]: ctlFile() }) }))
   assert.equal(c.ok, true, c.problems.join())
   assert.equal(c.hubUrl, 'https://203.0.113.10:7891', 'bare IP completed like the worker does')
@@ -646,5 +654,61 @@ test('DSH\'s own <DSH home>/.env never supplies DSH_HUB_* settings, even when it
   assert.match(error.message, /在 .*agent-hub[\\/]controller\.env 写上 DSH_HUB_URL=/, 'points at controller.env, not at DSH\'s .env')
   assert.ok(!error.message.includes(`在 ${DSH_DOT_ENV} `))
   assert.equal(calls.length, 0)
+})
+
+test('resolveConfig: optional role, leader, exchangeDir settings and resolveLeaderRole', async () => {
+  const def = resolveConfig({ hubUrl: HUB_URL, controllerId: 'dsh-local' }, hermetic())
+  assert.equal(def.ok, true)
+  assert.deepEqual([def.role, def.leader, def.exchangeDir], ['auto', 'dsh-cloud', undefined])
+  assert.deepEqual(def.warnings, [])
+
+  const badRole = resolveConfig({ hubUrl: HUB_URL, controllerId: 'dsh-local', role: 'boss' }, hermetic())
+  assert.equal(badRole.ok, true, 'invalid role warns and falls back to auto, never fails config')
+  assert.equal(badRole.role, 'auto')
+  assert.match(badRole.warnings.join(), /must be one of leader, follower, auto/)
+
+  const fromEnv = resolveConfig(
+    { hubUrl: HUB_URL, controllerId: 'dsh-local' },
+    hermetic({ env: { DSH_HUB_ROLE: 'follower', DSH_HUB_LEADER: 'dsh-main', DSH_EXCHANGE: '/tmp/ex' } }),
+  )
+  assert.deepEqual([fromEnv.role, fromEnv.leader, fromEnv.exchangeDir], ['follower', 'dsh-main', '/tmp/ex'])
+
+  // resolveLeaderRole cases
+  assert.deepEqual(
+    resolveLeaderRole({ role: 'auto', leader: 'dsh-cloud', controllerId: 'dsh-cloud', profile: 'default' }),
+    { role: 'leader', leaderId: 'dsh-cloud', source: 'auto', takenOver: false },
+  )
+  assert.deepEqual(
+    resolveLeaderRole({ role: 'auto', leader: 'dsh-cloud', controllerId: 'dsh-local', profile: 'cloud' }),
+    { role: 'leader', leaderId: 'dsh-cloud', source: 'auto', takenOver: false },
+  )
+  assert.deepEqual(
+    resolveLeaderRole({ role: 'auto', leader: 'dsh-cloud', controllerId: 'dsh-local', profile: 'desktop' }),
+    { role: 'follower', leaderId: 'dsh-cloud', source: 'auto', takenOver: false },
+  )
+  assert.deepEqual(
+    resolveLeaderRole({ role: 'leader', leader: 'dsh-cloud', controllerId: 'dsh-local', profile: 'desktop' }),
+    { role: 'leader', leaderId: 'dsh-local', source: 'config', takenOver: false },
+  )
+  assert.deepEqual(
+    resolveLeaderRole({ role: 'follower', leader: 'dsh-cloud', controllerId: 'dsh-cloud', profile: 'cloud' }),
+    { role: 'follower', leaderId: 'dsh-cloud', source: 'config', takenOver: false },
+  )
+  assert.deepEqual(
+    resolveLeaderRole({ role: 'follower', leader: 'dsh-cloud', controllerId: 'dsh-local', profile: 'desktop', override: { leader: 'dsh-local', profile: 'desktop' } }),
+    { role: 'leader', leaderId: 'dsh-local', source: 'override', takenOver: true },
+  )
+
+  // Additive client methods
+  const { client, calls } = makeClient({
+    'POST /v1/ctl/claim': ok({ tasks: [{ task_id: 't9' }] }),
+    'POST /v1/ctl/leader/takeover': ok({ role: 'leader', leader: CONTROLLER }),
+    'GET /v1/ctl/leader': ok({ leader: 'dsh-cloud', online: true }),
+  })
+  assert.deepEqual(await client.claimForDsh({ profile: 'desktop', workspaces: ['w1'], limit: 3 }), { tasks: [{ task_id: 't9' }] })
+  assert.deepEqual(calls.at(-1).json, { profile: 'desktop', workspaces: ['w1'], limit: 3 })
+  assert.deepEqual(await client.leaderTakeover({ profile: 'desktop', reason: 'cloud down' }), { role: 'leader', leader: CONTROLLER })
+  assert.deepEqual(calls.at(-1).json, { profile: 'desktop', reason: 'cloud down' })
+  assert.deepEqual(await client.leaderStatus(), { leader: 'dsh-cloud', online: true })
 })
 

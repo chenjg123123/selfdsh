@@ -29,9 +29,11 @@
  * @module host-agent-hub
  */
 
-import { basename, join } from 'node:path'
+import { readFileSync } from 'node:fs'
+import { mkdir, rename, unlink, writeFile } from 'node:fs/promises'
+import { basename, dirname, join } from 'node:path'
 import { ADMIN_BASE, createRoutes, requireLogin } from './bridge.js'
-import { createHubClient, dshHomeDir, tokenMissingMessage } from './hub-client.js'
+import { createHubClient, dshHomeDir, resolveLeaderRole, tokenMissingMessage } from './hub-client.js'
 import { createSync } from './sync.js'
 import { TOOL_NAMES, createTools } from './tools.js'
 
@@ -68,20 +70,105 @@ export function profileName(ctx, config, cwd = globalThis.process?.cwd?.() ?? ''
   return at >= 0 && ok(parts[at + 1]) ? parts[at + 1] : (ok(basename(cwd)) ? basename(cwd) : 'default')
 }
 
+/**
+ * Multi-DSH leader coordination controller. Persists local takeover override in
+ * `<DSH home>/agent-hub/leader-override.json` when the hub has no `/v1/ctl/leader/takeover` route.
+ */
+export function createLeaderControl({ client, profile, overrideFile, logger, onRoleChange }) {
+  let override
+  try {
+    const parsed = JSON.parse(readFileSync(overrideFile, 'utf8'))
+    if (parsed && typeof parsed === 'object' && typeof parsed.leader === 'string' && parsed.leader.trim() !== '') {
+      override = parsed
+    }
+  } catch { /* no local override */ }
+
+  function roleInfo() {
+    const cfg = client.config
+    return resolveLeaderRole({
+      role: cfg.role,
+      leader: cfg.leader,
+      controllerId: cfg.controllerId,
+      profile,
+      override,
+    })
+  }
+
+  function status() {
+    const cfg = client.config
+    const info = roleInfo()
+    return {
+      leaderId: info.leaderId,
+      selfRole: info.role,
+      controllerId: cfg.controllerId || undefined,
+      profile,
+      takenOver: info.takenOver,
+      source: info.source,
+    }
+  }
+
+  async function saveOverride(doc) {
+    await mkdir(dirname(overrideFile), { recursive: true })
+    const tmp = `${overrideFile}.tmp`
+    await writeFile(tmp, `${JSON.stringify(doc, null, 2)}\n`, 'utf8')
+    await rename(tmp, overrideFile)
+  }
+
+  async function clearOverride() {
+    override = undefined
+    try { await unlink(overrideFile) } catch (error) { if (error?.code !== 'ENOENT') throw error }
+  }
+
+  async function takeover(reason) {
+    const cfg = client.config
+    const controllerId = cfg.controllerId || profile || 'dsh-local'
+    let localOverride = false
+    if (typeof client.leaderTakeover === 'function') {
+      try {
+        await client.leaderTakeover({ profile, reason })
+      } catch (error) {
+        if (error?.status === 404 || error?.code === 'not-found') {
+          localOverride = true
+        } else {
+          throw error
+        }
+      }
+    } else {
+      localOverride = true
+    }
+    override = { leader: controllerId, profile, reason, at: new Date().toISOString() }
+    await saveOverride(override)
+    logger?.info?.(`agent-hub: leader takeover by ${controllerId} (${profile})${localOverride ? ' [local override]' : ''}`)
+    try { onRoleChange?.() } catch { /* ignore */ }
+    return { role: 'leader', leader: controllerId, local_override: localOverride }
+  }
+
+  async function release() {
+    await clearOverride()
+    const info = roleInfo()
+    logger?.info?.(`agent-hub: leader override released (role=${info.role}, leader=${info.leaderId})`)
+    try { onRoleChange?.() } catch { /* ignore */ }
+    return { role: info.role, leader: info.leaderId }
+  }
+
+  return { roleInfo, status, takeover, release }
+}
+
 /** Start the cloud-channel sync (sync.js) unless `sync: false`. */
-function startSync(ctx, config, client, env) {
+function startSync(ctx, config, client, env, profile, leaderControl) {
   const options = config.sync === false ? { mirror: false, notices: false } : { ...(typeof config.sync === 'object' ? config.sync : {}) }
-  if (options.mirror === false && options.notices === false) { ctx.logger.info('agent-hub: cloud sync off (sync: false)'); return }
-  if (!client.config.ok || !client.hasToken()) { ctx.logger.info('agent-hub: cloud sync waits for a configured hub and token'); return }
-  const profile = profileName(ctx, config)
+  if (options.mirror === false && options.notices === false) { ctx.logger.info('agent-hub: cloud sync off (sync: false)'); return undefined }
+  if (!client.config.ok || !client.hasToken()) { ctx.logger.info('agent-hub: cloud sync waits for a configured hub and token'); return undefined }
   const get = name => () => { try { return typeof ctx.get === 'function' ? ctx.get(name) : undefined } catch { return undefined } }
   const sync = createSync({
     client, logger: ctx.logger, profile, options,
     router: get('hostRouter'), sessions: get('sessionQuery'),
+    getRole: () => leaderControl.roleInfo(),
     stateFile: join(dshHomeDir(env), 'agent-hub', `sync-${profile}.json`),
   })
   ctx.effect(() => sync.start(), 'agent-hub: cloud sync')
   ctx.logger.info(`agent-hub: cloud sync on for profile ${profile} (local router tasks -> hub${options.notices === false ? '' : '; hub events -> 聊天对话'})`)
+  return sync
 }
 
 export function apply(ctx, config = {}) {
@@ -94,6 +181,9 @@ export function apply(ctx, config = {}) {
     tokenEnv: config.tokenEnv,
     envFile: config.envFile,
     proxy: config.proxy,
+    role: config.role,
+    leader: config.leader,
+    exchangeDir: config.exchangeDir,
     env,
     logger: ctx.logger,
   })
@@ -111,8 +201,34 @@ export function apply(ctx, config = {}) {
   if (source === undefined) ctx.logger.warn(`agent-hub: ${tokenMissingMessage(resolved)}; tools and panel will answer hub-token-missing (issue one on the hub: node server.mjs controller add ${resolved.controllerId || '<controllerId>'})`)
   else ctx.logger.info(`agent-hub: controller token from ${source === 'env' ? `environment variable ${tokenEnv}` : `${envFile} (${tokenEnv})`}`)
 
-  for (const tool of createTools({ client, profile: profileName(ctx, config) })) ctx.effect(() => ctx.tools.register(tool))
-  startSync(ctx, config, client, env)
+  const profile = profileName(ctx, config)
+  let syncRef
+  const leaderControl = createLeaderControl({
+    client,
+    profile,
+    overrideFile: join(dshHomeDir(env), 'agent-hub', 'leader-override.json'),
+    logger: ctx.logger,
+    onRoleChange: () => {
+      if (syncRef !== undefined) {
+        syncRef.notifyRoleChange()
+      } else {
+        try {
+          const router = typeof ctx.get === 'function' ? ctx.get('hostRouter') : undefined
+          const info = leaderControl.roleInfo()
+          router?.setCoordinationRole?.({
+            role: info.role,
+            leaderId: info.leaderId,
+            controllerId: client.config.controllerId,
+            profile,
+            takenOver: info.takenOver,
+          })
+        } catch { /* ignore */ }
+      }
+    },
+  })
+
+  for (const tool of createTools({ client, profile, leaderControl })) ctx.effect(() => ctx.tools.register(tool))
+  syncRef = startSync(ctx, config, client, env, profile, leaderControl)
 
   if (typeof ctx.inject === 'function') {
     ctx.inject(['webServer'], (webCtx) => {
@@ -121,7 +237,7 @@ export function apply(ctx, config = {}) {
         ctx.logger.warn('agent-hub: webServer exposes no register(); panel routes are not mounted')
         return
       }
-      const { adminRoutes } = createRoutes({ client, logger: ctx.logger, profile: profileName(ctx, config) })
+      const { adminRoutes } = createRoutes({ client, logger: ctx.logger, profile, leaderControl })
       const connection = () => (typeof ctx.get === 'function' ? ctx.get('connection') : undefined)
       for (const route of adminRoutes) webCtx.effect(() => webServer.register(requireLogin(route, connection)), `agent-hub: ${route.path}`)
       ctx.logger.info(`agent-hub: mounted ${ADMIN_BASE}/* (login, forwarded to the hub)`)

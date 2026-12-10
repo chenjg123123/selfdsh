@@ -9,8 +9,9 @@ const NAMES = [
   'agent_provision', 'agent_revoke', 'agent_list', 'agent_requests', 'agent_approve', 'agent_reject',
   'task_dispatch', 'task_list', 'task_session', 'task_ack', 'task_answer', 'task_timeline', 'task_metrics', 'task_get', 'task_cancel', 'task_retry',
   'fallback_list', 'fallback_take', 'fallback_submit',
+  'leader_status',
 ]
-const READ_ONLY = new Set(['agent_list', 'agent_requests', 'task_list', 'task_get', 'task_session', 'task_timeline', 'task_metrics', 'fallback_list'])
+const READ_ONLY = new Set(['agent_list', 'agent_requests', 'task_list', 'task_get', 'task_session', 'task_timeline', 'task_metrics', 'fallback_list', 'leader_status'])
 
 function setup(handler = () => ({ body: {} }), options = {}) {
   const base = makeClient(handler, options)
@@ -38,10 +39,10 @@ async function rejectsWith(run, status, code) {
   return caught
 }
 
-test('createTools returns the 19 DSH control tools with unchanged names', () => {
+test('createTools returns the 20 DSH control tools with unchanged names', () => {
   const { tools } = setup()
   assert.deepEqual(TOOL_NAMES, NAMES)
-  assert.equal(tools.length, 19)
+  assert.equal(tools.length, 20)
   assert.deepEqual(tools.map(tool => tool.name), NAMES)
 })
 
@@ -321,4 +322,34 @@ test('mailbox: task_dispatch asks for the answers to come back to this profile; 
   assert.equal(base.calls.find(c => c.path === '/v1/ctl/fallback').query.get('profile'), 'cloud')
   await run('fallback_take', {})
   assert.equal(base.calls.find(c => c.path === '/v1/ctl/fallback/take').json.profile, 'cloud')
+})
+
+test('leader_status returns role, leader, controller_id, profile, agents_summary; follower dispatch adds context.cc_leader', async () => {
+  const base = makeClient((c) => {
+    if (c.path === '/v1/ctl/agents') {
+      return { body: { agents: [
+        { agent_id: 'dsh-mydesk', online: true, role: 'worker' },
+        { agent_id: 'quick-mydesk', online: false, role: 'coder' },
+      ] } }
+    }
+    if (c.path === '/v1/ctl/dispatch') return { body: { task_id: 't_cc', status: 'pending' } }
+    return { body: {} }
+  })
+  const leaderControl = {
+    status: () => ({ leaderId: 'dsh-cloud', selfRole: 'follower', controllerId: CONTROLLER, profile: 'desktop', takenOver: false }),
+  }
+  const tools = new Map(createTools({ client: base.client, profile: 'desktop', leaderControl }).map(tool => [tool.name, tool]))
+  const run = (name, args = {}) => tools.get(name).execute(args, { signal: new AbortController().signal })
+
+  const st = await run('leader_status')
+  assert.equal(st.role, 'follower')
+  assert.equal(st.leader, 'dsh-cloud')
+  assert.equal(st.controller_id, CONTROLLER)
+  assert.equal(st.profile, 'desktop')
+  assert.deepEqual(st.agents_summary, { total: 2, online: 1, offline: 1, by_role: { worker: 1, coder: 1 }, online_ids: ['dsh-mydesk'] })
+
+  await run('task_dispatch', { agent: 'dsh:cloud', title: '跨端任务', instruction: '执行检查' })
+  const sent = base.calls.find(c => c.path === '/v1/ctl/dispatch').json
+  assert.equal(sent.agent, 'dsh:cloud')
+  assert.equal(sent.context.cc_leader, 'dsh-cloud')
 })
