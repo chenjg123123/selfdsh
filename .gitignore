@@ -1,99 +1,208 @@
-# dsh-warroom .gitignore（2026-11-21 更新：加 dsh-secrets 运行态与证书类排除）
+# dsh-warroom .gitignore（纯代码仓库规则，仓库体积严格控制在 100MB 以内）
+# 原则：只允许提交纯代码、必要配置与插件运行必需的 lib/*.js、icon.svg；
+# 其余所有非代码文件、构建缓存、运行态产物、媒体/二进制与凭据一律忽略。
 
-# 依赖目录：任何层级都不入库（含 vendor/**/node_modules/）
+# ── 1. 依赖、虚拟环境与缓存 ─────────────────────────────────────────────────
 node_modules/
-# 构建脚本建的 node_modules 软链接（指向构建依赖目录）也不入库：带斜杠的规则只匹配目录
 node_modules
+.deps/
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.cache/
 
-# safe-build / safe-restart 中间态与回滚副本
+# ── 2. 构建缓存、中间态、回滚副本与临时文件 ─────────────────────────────────
+*.tsbuildinfo
+*.map
+dist/
+build/
+coverage/
+.turbo/
+.next/
 lib.prev/
 lib.next/
 lib.failed/
 _backup/
+*.bak
 *.bak-*
+*.orig
+*.rej
+*.tmp
+*.temp
+*.swp
+*.swo
+*~
+# 注意：各插件 lib/ 是 DSH profile 直接加载的运行产物（main/exports 指向 lib/），
+# 必须入库，不要忽略 lib/（但 *.map 调试映射不入库）。
 
-# 构建缓存
-*.tsbuildinfo
-dist/
-# 例外：vendor 里的上游预打包产物是运行必需品（exa-mcp-server 的 stdio 入口）
-!vendor/exa-mcp-server/dist/
-# 注意：各插件 lib/ 是 profile 直接加载的运行产物（main/exports 指向 lib/），必须入库，不要忽略 lib/
-
-# 任务产物目录
+# ── 3. 运行态产物、本地目录、日志与嵌套仓库 ─────────────────────────────────
 .dsh-artifacts/
-
-# vendor/exa-mcp-server：第三方 npm 包 exa-mcp-server@3.5.1 的 tarball 解包（MIT，含 LICENSE，19 文件 / 1.9M），
-# 2026-11-21 起**纳入仓库**，用于离线跑 Exa stdio MCP；node_modules 仍然排除（见上）。
-# 来源与安装方式见 docs/MANIFEST.md 第 6 节。
-
-# 日志
+.dsh-executor/
+.test-worktrees/
+dsh-warroom-code/
+out/
+/out/
+tmp-profile/
+plugins/**/.ui-backup/
+services/dsh-hub/deploy/docker/out/
+services/dsh-hub/deploy/docker/.env
+**/docker-compose.override.yml
+vendor/
+资源仓库/
+products/
+logs/
 *.log
 
-# ── 密钥与凭据 ──────────────────────────────────────────────────────────────
-# 证书 / 私钥 / 密钥库：一律不入库（文档里出现 client.p12 只是文件名说明，不含证书内容）
+# ── 4. 非代码文件：图片、截图、音视频、字体、办公文档与设计稿 ───────────────
+screenshots/
+**/screenshots/
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.webp
+*.bmp
+*.ico
+*.tif
+*.tiff
+*.heic
+*.avif
+*.psd
+*.ai
+*.sketch
+*.fig
+# SVG 默认忽略，仅放行插件 manifest 必需的顶层 icon.svg
+*.svg
+!plugins/*/icon.svg
+
+*.mp4
+*.mov
+*.avi
+*.mkv
+*.webm
+*.flv
+*.wmv
+*.mp3
+*.wav
+*.flac
+*.aac
+*.ogg
+*.m4a
+
+*.pdf
+*.doc
+*.docx
+*.xls
+*.xlsx
+*.ppt
+*.pptx
+*.epub
+
+*.ttf
+*.otf
+*.woff
+*.woff2
+*.eot
+
+# ── 5. 归档、压缩包、二进制、安装包、数据库与模型/数据集 ────────────────────
+*.zip
+*.tar
+*.gz
+*.tgz
+*.bz2
+*.xz
+*.7z
+*.rar
+*.zst
+*.bundle
+*.pack
+
+*.exe
+*.dll
+*.so
+*.dylib
+*.bin
+*.msi
+*.dmg
+*.pkg
+*.deb
+*.rpm
+*.AppImage
+*.wasm
+*.node
+
+*.db
+*.sqlite
+*.sqlite3
+*.dump
+*.csv
+*.tsv
+*.parquet
+*.feather
+*.arrow
+*.jsonl
+*.ndjson
+*.pkl
+*.pickle
+*.npy
+*.npz
+*.pt
+*.pth
+*.onnx
+*.safetensors
+*.gguf
+
+# ── 6. 密钥、证书、环境变量与凭据（零容忍） ─────────────────────────────────
 *.pem
 *.key
 *.p12
 *.jks
 *.jceks
 *.pfx
+*.crt
+*.cer
 
-# 环境变量文件
 .env
 .env.*
 .env*
+*.env
+controller.env
+secrets.env
+# 放行仅含占位值的示例文件
+!.env.example
+!**/.env.example
+!*.env.example
+!worker.env.example
 
-# dsh-secrets 运行态：加密保险库、vault 目录、vault key 与口令文件
 vault/
 secrets.vault
 *.vault
 *passphrase*
 keys/
 
-# 其它 token / 凭据缓存
 *.token
 *.token.*
+agent.token
+*.enroll.json
+
 credentials*
-# 否定规则：把同名源码救回来（旧包曾因 credentials* 规则误排 4 个源码文件）
+# 放行同名源码文件（避免被 credentials* 误排）
 !credentials.ts
 !Credentials.tsx
 !**/credentials.d.ts
 !**/Credentials.d.ts
 !**/credentials.js
 
-# ── 2026-11-23 追加：agent-hub / dsh-hub 运行态与临时产物 ─────────────────────
-# UI 改版前的源码备份目录、本地 Docker 联调生成的 CA/证书输出、临时 profile
-plugins/**/.ui-backup/
-services/dsh-hub/deploy/docker/out/
-services/dsh-hub/deploy/docker/.env
-**/docker-compose.override.yml
-tmp-profile/
-# Python 字节码缓存（agent_client.py 跑测试时生成）
-__pycache__/
-*.pyc
-# worker executor 任务脚本临时目录
-.dsh-executor/
-
-# 任何 *.env 都可能装着令牌/口令（controller.env、secrets.env、worker/.env 的副本……）
-*.env
-controller.env
-secrets.env
-# 示例文件放行（只含占位值）
-!.env.example
-!**/.env.example
-!*.env.example
-!worker.env.example
-# worker 注册后写下的令牌文件与入网申请回执
-agent.token
-*.enroll.json
-
-# local deployment hand-offs (controller tokens, CA, inventories): never commit
-out/
-/out/
-
-# vendor/redbook-operate: kept untracked on cloud
-vendor/redbook-operate/
-
-# 用户真实商业素材目录：已跟踪文件保留，新增大文件一律不再入库（2026-12-02 云端推送决策）
-资源仓库/
-products/
+# ── 7. 操作系统与编辑器垃圾文件 ─────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.iml
