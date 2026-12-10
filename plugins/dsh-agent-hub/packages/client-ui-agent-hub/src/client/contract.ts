@@ -76,6 +76,16 @@ export interface Overview {
   fallback_due?: number
   /** Agents in 已停用. */
   dormant_agents?: number
+  /** Current leader controller id. */
+  leader?: string
+  /** Whether the current leader controller is online. */
+  leader_online?: boolean
+  /** This DSH instance's coordination role. */
+  self_role?: 'leader' | 'follower'
+  /** This DSH instance's controller id. */
+  self_controller?: string
+  /** This DSH instance's profile name. */
+  self_profile?: string
 }
 
 /** `GET /api/agent-hub/admin/agents`. */
@@ -89,7 +99,16 @@ export interface AgentsDoc {
 export interface ResultError {
   code?: string
   message?: string
+  summary?: string
   retryable: boolean
+}
+
+/** Compact progress summary of a task's todo checklist. */
+export interface TodoSummary {
+  done: number
+  total: number
+  current?: string
+  ratio?: string
 }
 
 /** One output file of a result (bytes stay on the host). */
@@ -151,6 +170,22 @@ export interface TaskRow {
   /** Who put it away, and when. */
   acknowledged_at?: string
   acknowledged_by?: string
+  /** Parent task id when this task is a subtask. */
+  parent_task_id?: string
+  /** Workspace path or id associated with the task. */
+  workspace?: string
+  /** Machine / node label the task belongs to. */
+  node?: string
+  /** Controller or user that created the task. */
+  created_by?: string
+  /** Target conversation / channel to reply to. */
+  reply_to?: string
+  /** Structured checklist progress. */
+  todos?: TodoSummary
+  /** Last observed executor activity timestamp (ISO). */
+  last_activity_at?: string
+  /** Last stored session entry timestamp (ISO). */
+  session_updated_at?: string
   result?: {
     status: 'completed' | 'failed' | 'partial'
     summary?: string
@@ -161,9 +196,22 @@ export interface TaskRow {
 }
 
 /** The task lifecycle phases, in order. */
-export type TaskPhase = 'queued' | 'claimed' | 'running' | 'waiting_input' | 'blocked' | 'completed' | 'failed' | 'cancelled'
+export type TaskPhase = 'queued' | 'claimed' | 'running' | 'waiting_input' | 'blocked' | 'suspended' | 'stale' | 'completed' | 'failed' | 'cancelled'
 
-export const TASK_PHASES: readonly TaskPhase[] = ['queued', 'claimed', 'running', 'waiting_input', 'blocked', 'completed', 'failed', 'cancelled']
+export const TASK_PHASES: readonly TaskPhase[] = ['queued', 'claimed', 'running', 'waiting_input', 'blocked', 'suspended', 'stale', 'completed', 'failed', 'cancelled']
+
+/** Response of `POST /api/agent-hub/admin/batch`. */
+export interface BatchResult {
+  ok: string[]
+  failed: Array<{ task_id: string; code: string; message: string }>
+}
+
+/** Response of `POST /api/agent-hub/admin/leader/takeover` and `/leader/release`. */
+export interface LeaderActionResult {
+  role: 'leader' | 'follower'
+  leader: string
+  local_override?: boolean
+}
 
 /** One question and the user's answer. */
 export interface AnswerView {

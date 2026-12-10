@@ -18,7 +18,7 @@ var __copyProps = (to, from, except, desc) => {
 };
 var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
 
-// packages/client-ui-agent-hub/src/client/index.ts
+// src/client/index.ts
 var index_exports = {};
 __export(index_exports, {
   BADGE_POLL_MS: () => BADGE_POLL_MS,
@@ -31,166 +31,14 @@ __export(index_exports, {
 });
 module.exports = __toCommonJS(index_exports);
 
-// packages/client-ui-agent-hub/src/client/AgentHubPage.tsx
+// src/client/AgentHubPage.tsx
 var import_react = require("react");
 
-// packages/client-ui-agent-hub/src/client/contract.ts
+// src/client/contract.ts
 var TASK_STATUSES = ["pending", "accepted", "running", "waiting_input", "completed", "failed", "cancelled", "dead"];
 var AGENT_STATUSES = ["online", "pending", "offline", "left", "revoked"];
 
-// packages/client-ui-agent-hub/src/client/desk.ts
-var LANES = ["queued", "claimed", "running", "waiting", "ended"];
-var SELF_PREFIX = "dsh-self";
-function laneOf(task) {
-  if (task.status === "waiting_input") return "waiting";
-  const finished = isFinished(task);
-  const asks = task.stage === "needs_input" || task.result?.needs_input !== void 0 && task.result.needs_input !== "";
-  const handled = task.acknowledged === true || task.in_history === true;
-  if (asks && !handled && (!finished || task.result?.status === "partial" || task.status === "failed")) return "waiting";
-  if (finished) return "ended";
-  if (task.status === "pending") return "queued";
-  if (task.status === "accepted") return "claimed";
-  return "running";
-}
-function isFinished(task) {
-  return task.status === "completed" || task.status === "failed" || task.status === "cancelled" || task.status === "dead";
-}
-function clearActionOf(task) {
-  return isFinished(task) ? "ack" : "cancel";
-}
-function needOf(task) {
-  if (laneOf(task) === "waiting") return "answer";
-  const handled = task.acknowledged === true || task.in_history === true;
-  if (!handled && (task.status === "failed" || task.status === "dead")) return "failed";
-  return void 0;
-}
-function needsYou(tasks) {
-  const at = (task) => task.updated_at ?? task.finished_at ?? task.created_at;
-  const rank = (task) => needOf(task) === "answer" ? 0 : 1;
-  return tasks.filter((task) => needOf(task) !== void 0).sort((a, b) => rank(a) - rank(b) || at(b).localeCompare(at(a)));
-}
-var DESK_LANES = ["running", "claimed", "queued", "ended"];
-function matchesQuery(task, query) {
-  const words = query.trim().toLowerCase().split(/\s+/).filter((word) => word !== "");
-  if (words.length === 0) return true;
-  const hay = [task.title, task.task_id, task.agent, task.assigned_to, task.dsh_profile, task.origin?.executor, task.message].filter((part) => typeof part === "string" && part !== "").join(" ").toLowerCase();
-  return words.every((word) => hay.includes(word));
-}
-function retryable(task) {
-  return task.status === "failed" || task.status === "dead" || task.status === "cancelled";
-}
-function lanesOf(tasks) {
-  const out = { queued: [], claimed: [], running: [], waiting: [], ended: [] };
-  for (const task of tasks) out[laneOf(task)].push(task);
-  const at = (task) => task.updated_at ?? task.finished_at ?? task.created_at;
-  for (const lane of LANES) out[lane].sort((a, b) => at(b).localeCompare(at(a)));
-  out.queued.reverse();
-  return out;
-}
-function agentGroups(agents) {
-  const live = /* @__PURE__ */ new Map();
-  const dormant = [];
-  for (const agent of agents) {
-    if (agent.dormant === true || agent.revoked) {
-      dormant.push(agent);
-      continue;
-    }
-    const kind = agent.dsh_profile !== void 0 && agent.dsh_profile !== "" ? "profile" : agent.node !== void 0 && agent.node !== "" ? "node" : "none";
-    const key = kind === "profile" ? agent.dsh_profile ?? "" : kind === "node" ? agent.node ?? "" : "";
-    const id = `${kind}:${key}`;
-    const slot = live.get(id) ?? { kind, agents: [] };
-    slot.agents.push(agent);
-    live.set(id, slot);
-  }
-  const rank = { profile: 0, node: 1, none: 2 };
-  const groups = [...live.entries()].map(([id, slot]) => ({ key: id.slice(id.indexOf(":") + 1), kind: slot.kind, agents: slot.agents })).sort((a, b) => rank[a.kind] - rank[b.kind] || a.key.localeCompare(b.key));
-  return { groups, dormant };
-}
-function waitingForExecutor(task) {
-  if (task.origin?.kind !== "local") return false;
-  return task.status === "pending" || task.quiet === true;
-}
-function selfParts(id) {
-  const parts = id.split("/");
-  if (parts[0] !== SELF_PREFIX) return {};
-  return { profile: parts[1] === "" ? void 0 : parts[1], partition: parts.slice(2).join("/") || void 0 };
-}
-function selfWorkers(tasks) {
-  const byId = /* @__PURE__ */ new Map();
-  for (const task of tasks) {
-    if (task.origin?.kind !== "local" || laneOf(task) === "ended") continue;
-    const id = task.origin.executor ?? task.assigned_to ?? SELF_PREFIX;
-    byId.set(id, [...byId.get(id) ?? [], task]);
-  }
-  const out = /* @__PURE__ */ new Map();
-  for (const [id, held] of [...byId.entries()].sort(([a], [b]) => a.localeCompare(b))) {
-    const { profile, partition } = selfParts(id);
-    const waiting = held.filter((task) => waitingForExecutor(task));
-    const busy = held.filter((task) => !waitingForExecutor(task) && (task.status === "accepted" || task.status === "running"));
-    const worker = {
-      id,
-      profile: profile ?? held[0]?.dsh_profile,
-      partition,
-      tasks: held,
-      busy: busy.length,
-      waiting: waiting.length,
-      quiet: held.filter((task) => task.quiet === true).length
-    };
-    const key = worker.profile ?? "";
-    out.set(key, [...out.get(key) ?? [], worker]);
-  }
-  return out;
-}
-function fallbackTasks(tasks) {
-  return tasks.filter((task) => task.origin?.kind !== "local" && task.fallback_by !== void 0 && task.fallback_by !== "");
-}
-function fallbackReason(history) {
-  const entry = [...history].reverse().find((event) => event.event === "fallback");
-  if (entry === void 0) return void 0;
-  const text = entry.message ?? "";
-  if (/no worker .*online/i.test(text)) return "nobody-online";
-  if (/nobody took it in time/i.test(text)) return "waited-out";
-  return "other";
-}
-function timeline(history) {
-  const out = [];
-  for (const event of history) {
-    const empty = (event.message === void 0 || event.message === "") && event.stage === void 0;
-    if (event.event === "progress" && empty) continue;
-    const last = out.at(-1);
-    if (last !== void 0 && event.event === "progress" && last.event === "progress" && event.stage === last.stage && event.message === last.message) continue;
-    out.push(event);
-  }
-  return out.reverse();
-}
-function registeredBy(event) {
-  if (event.event !== "registered") return void 0;
-  const match = /^(\S+) runs it itself(?: \((.+)\))?$/.exec(event.message ?? "");
-  if (match === null) return void 0;
-  return match[2] === void 0 ? { by: match[1] ?? "" } : { by: match[1] ?? "", executor: match[2] };
-}
-function stageOf(task) {
-  if (task.status === "completed" || task.status === "cancelled") return void 0;
-  return task.stage;
-}
-function answerable(task) {
-  if (task.origin?.kind === "local") return false;
-  if (task.status === "waiting_input") return true;
-  return task.question !== void 0 && (task.status === "accepted" || task.status === "running");
-}
-function durationParts(ms) {
-  if (ms === void 0 || !Number.isFinite(ms) || ms < 0) return void 0;
-  const s = ms / 1e3;
-  if (s < 60) return { value: String(Math.round(s)), unit: "s" };
-  if (s < 3600) return { value: String(Math.round(s / 60)), unit: "m" };
-  if (s < 86400) return { value: (s / 3600).toFixed(s < 36e3 ? 1 : 0), unit: "h" };
-  return { value: (s / 86400).toFixed(1), unit: "d" };
-}
-function percentOf(rate) {
-  return rate === void 0 || !Number.isFinite(rate) ? void 0 : `${Math.round(rate * 100)}%`;
-}
-
-// packages/client-ui-agent-hub/src/client/format.ts
+// src/client/format.ts
 function ageMs(iso, now = Date.now()) {
   if (iso === void 0) return void 0;
   const at = Date.parse(iso);
@@ -288,8 +136,392 @@ function bytes(value) {
   if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
   return `${(value / 1024 / 1024).toFixed(1)} MB`;
 }
+var GATEWAY_STATUS_RE = /\b(520|521|522|524|502|503|504)\b/;
+var GATEWAY_HINT_RE = /<!doctype\s+html|<html\b|cloudflare|\bstatus\s*(?:520|521|522|524|502|503|504)\b|\bhttp\s*(?:520|521|522|524|502|503|504)\b|\b(?:520|521|522|524|502|503|504)\s*[:：-]?\s*(?:bad gateway|service unavailable|gateway|web server|origin|cloudflare|error)|bad gateway|gateway time-?out|web server is returning an unknown error/i;
+var RATE_LIMIT_RE = /\b429\b|rate[\s_-]*limit|too many requests/i;
+var AUTH_ERROR_RE = /\b401\b|\b403\b|\bunauthorized\b|\boauth\b|\bapi[\s_-]*key\b/i;
+var TIMEOUT_RE = /\bEXEC_TIMEOUT\b|\bETIMEDOUT\b|\btimeout\b|\btimed\s*out\b/i;
+var NETWORK_RE = /\bECONNREFUSED\b|\bENOTFOUND\b|\bECONNRESET\b|\bproxy\b|socket hang up|fetch failed/i;
+var WORKSPACE_RE = /\bWORKSPACE_MISSING\b/i;
+function cleanFallbackLine(input) {
+  const withoutBlocks = input.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, " ");
+  const stripped = withoutBlocks.replace(/<[^>]+>/g, " ");
+  const lines = stripped.split(/\r?\n/).map((line) => line.replace(/\s+/g, " ").trim()).filter((line) => line !== "");
+  const first = lines[0] ?? "";
+  if (first.length <= 140) return first;
+  return `${first.slice(0, 139)}\u2026`;
+}
+function summarizeError(error, fallback) {
+  const rawMessage = typeof error?.message === "string" && error.message.trim() !== "" ? error.message.trim() : "";
+  const rawFallback = typeof fallback === "string" && fallback.trim() !== "" ? fallback.trim() : "";
+  const raw = rawMessage !== "" ? rawMessage : rawFallback;
+  const code = typeof error?.code === "string" && error.code.trim() !== "" ? error.code.trim() : "";
+  if (typeof error?.summary === "string" && error.summary.trim() !== "") {
+    const text = error.summary.trim();
+    return { text, retryable: error.retryable, hasRaw: raw !== "" && raw !== text };
+  }
+  const combined = [code, rawMessage, rawFallback].filter((part) => part !== "").join(" ");
+  if (combined === "") {
+    return { text: "", retryable: error?.retryable ?? false, hasRaw: false };
+  }
+  if (GATEWAY_HINT_RE.test(combined)) {
+    const match = GATEWAY_STATUS_RE.exec(combined);
+    const status = match?.[1] ?? "520";
+    return { text: `\u6A21\u578B\u7F51\u5173 ${status}\uFF08\u4E0A\u6E38\u4E34\u65F6\u5F02\u5E38\uFF09\uFF0C\u53EF\u91CD\u8BD5`, retryable: true, hasRaw: true };
+  }
+  if (RATE_LIMIT_RE.test(combined)) {
+    return { text: "\u89E6\u53D1\u9650\u6D41\uFF08429\uFF09\uFF0C\u7A0D\u540E\u53EF\u91CD\u8BD5", retryable: true, hasRaw: raw !== "" };
+  }
+  if (AUTH_ERROR_RE.test(combined)) {
+    return { text: "\u9274\u6743\u5931\u8D25\uFF08\u9700\u68C0\u67E5\u4EE4\u724C\u6216\u767B\u5F55\u72B6\u6001\uFF09", retryable: false, hasRaw: raw !== "" };
+  }
+  if (TIMEOUT_RE.test(combined)) {
+    return { text: "\u6267\u884C\u8D85\u65F6\uFF0C\u53EF\u91CD\u8BD5\u6216\u8C03\u5927\u65F6\u9650", retryable: true, hasRaw: raw !== "" };
+  }
+  if (NETWORK_RE.test(combined)) {
+    return { text: "\u7F51\u7EDC\u8FDE\u63A5\u5931\u8D25\uFF0C\u53EF\u91CD\u8BD5", retryable: true, hasRaw: raw !== "" };
+  }
+  if (WORKSPACE_RE.test(combined)) {
+    return { text: "\u5DE5\u4F5C\u533A\u672A\u914D\u7F6E\u6216\u8DEF\u5F84\u4E0D\u5B58\u5728", retryable: false, hasRaw: raw !== "" };
+  }
+  const cleaned = cleanFallbackLine(raw !== "" ? raw : code);
+  return {
+    text: cleaned,
+    retryable: error?.retryable ?? false,
+    hasRaw: raw !== "" && raw !== cleaned
+  };
+}
+function activityFreshness(task, now = Date.now()) {
+  const iso = task.last_activity_at ?? task.session_updated_at ?? task.updated_at ?? task.created_at;
+  const ms = ageMs(iso, now);
+  if (ms === void 0) return { iso, ageMs: void 0, tone: "fresh" };
+  const tone = ms < 10 * 6e4 ? "fresh" : ms < 20 * 6e4 ? "quiet" : "stale";
+  return { iso, ageMs: ms, tone };
+}
+var TODO_MSG_RE = /^\s*(?:\[(\d+)\s*\/\s*(\d+)\]|(\d+)\s*\/\s*(\d+)(?=\s|$))(?:\s*[:：·—–-]?\s*(.*))?$/s;
+function todoProgressOf(task) {
+  const structured = task.todos;
+  if (structured !== void 0 && typeof structured.total === "number" && Number.isFinite(structured.total) && structured.total > 0) {
+    const total2 = Math.floor(structured.total);
+    const rawDone = typeof structured.done === "number" && Number.isFinite(structured.done) ? Math.floor(structured.done) : 0;
+    const done2 = Math.max(0, Math.min(total2, rawDone));
+    const current2 = typeof structured.current === "string" && structured.current.trim() !== "" ? structured.current.trim() : void 0;
+    const ratio = typeof structured.ratio === "string" && structured.ratio.trim() !== "" ? structured.ratio.trim() : `${String(done2)}/${String(total2)}`;
+    return {
+      done: done2,
+      total: total2,
+      ...current2 !== void 0 ? { current: current2 } : {},
+      ratio,
+      percent: Math.round(done2 / total2 * 100)
+    };
+  }
+  const msg = task.message;
+  if (typeof msg !== "string" || msg.trim() === "") return void 0;
+  const match = TODO_MSG_RE.exec(msg);
+  if (match === null) return void 0;
+  const done = Number(match[1] ?? match[3]);
+  const total = Number(match[2] ?? match[4]);
+  if (!Number.isFinite(done) || !Number.isFinite(total) || total <= 0 || done < 0 || done > total) return void 0;
+  const rest = (match[5] ?? "").split(/\r?\n/)[0]?.trim() ?? "";
+  const current = rest !== "" ? rest : void 0;
+  return {
+    done,
+    total,
+    ...current !== void 0 ? { current } : {},
+    ratio: `${String(done)}/${String(total)}`,
+    percent: Math.round(done / total * 100)
+  };
+}
 
-// packages/client-ui-agent-hub/src/client/HubIcon.tsx
+// src/client/desk.ts
+var LANES = ["queued", "claimed", "running", "stale", "suspended", "waiting", "ended"];
+var STALE_OFFLINE_MINUTES = 30;
+var SELF_PREFIX = "dsh-self";
+function isSuspendedTask(task) {
+  if (isFinished(task)) return false;
+  if (task.phase === "suspended") return true;
+  return task.stage === "blocked" && /^(?:已挂起|等待前置任务)|挂起/.test(task.message ?? "");
+}
+function isStaleTask(task, now, agents, staleMinutes = STALE_OFFLINE_MINUTES) {
+  if (isFinished(task) || task.status === "waiting_input" || task.stage === "needs_input" || isSuspendedTask(task)) return false;
+  if (task.phase === "stale") return true;
+  const lastActivity = task.last_activity_at ?? task.session_updated_at ?? task.updated_at ?? task.created_at;
+  const thresholdMs = staleMinutes * 6e4;
+  if (task.origin?.kind === "local" && (task.status === "pending" || task.quiet === true)) {
+    if (now !== void 0) {
+      const ms = ageMs(lastActivity, now);
+      return ms !== void 0 && ms >= thresholdMs;
+    }
+    return task.quiet === true && task.status === "pending";
+  }
+  if (task.origin?.kind !== "local" && (task.status === "running" || task.status === "accepted") && agents !== void 0 && now !== void 0) {
+    const holderId = task.assigned_to ?? task.agent;
+    if (holderId !== void 0 && holderId !== "") {
+      const holder = agents.find((agent) => agent.agent_id === holderId);
+      if (holder !== void 0) {
+        const status = agentStatus(holder);
+        if (status === "offline" || status === "left" || status === "revoked") {
+          const ms = ageMs(lastActivity, now);
+          return ms !== void 0 && ms >= thresholdMs;
+        }
+      }
+    }
+  }
+  return false;
+}
+function laneOf(task, now, agents) {
+  if (task.status === "waiting_input") return "waiting";
+  const finished = isFinished(task);
+  const asks = task.stage === "needs_input" || task.result?.needs_input !== void 0 && task.result.needs_input !== "";
+  const handled = task.acknowledged === true || task.in_history === true;
+  if (asks && !handled && (!finished || task.result?.status === "partial" || task.status === "failed")) return "waiting";
+  if (finished) return "ended";
+  if (isSuspendedTask(task)) return "suspended";
+  if (isStaleTask(task, now, agents)) return "stale";
+  if (task.status === "pending") return "queued";
+  if (task.status === "accepted") return "claimed";
+  return "running";
+}
+function isFinished(task) {
+  return task.status === "completed" || task.status === "failed" || task.status === "cancelled" || task.status === "dead";
+}
+function clearActionOf(task) {
+  return isFinished(task) ? "ack" : "cancel";
+}
+function needOf(task) {
+  if (laneOf(task) === "waiting") return "answer";
+  const handled = task.acknowledged === true || task.in_history === true;
+  if (!handled && (task.status === "failed" || task.status === "dead")) return "failed";
+  return void 0;
+}
+function needsYou(tasks) {
+  const at = (task) => task.updated_at ?? task.finished_at ?? task.created_at;
+  const rank = (task) => needOf(task) === "answer" ? 0 : 1;
+  return tasks.filter((task) => needOf(task) !== void 0).sort((a, b) => rank(a) - rank(b) || at(b).localeCompare(at(a)));
+}
+var DESK_LANES = ["running", "claimed", "stale", "queued", "suspended", "ended"];
+function matchesQuery(task, query) {
+  const words = query.trim().toLowerCase().split(/\s+/).filter((word) => word !== "");
+  if (words.length === 0) return true;
+  const hay = [task.title, task.task_id, task.agent, task.assigned_to, task.dsh_profile, task.origin?.executor, task.message].filter((part) => typeof part === "string" && part !== "").join(" ").toLowerCase();
+  return words.every((word) => hay.includes(word));
+}
+function retryable(task) {
+  return task.status === "failed" || task.status === "dead" || task.status === "cancelled";
+}
+function lanesOf(tasks, now, agents) {
+  const out = { queued: [], claimed: [], running: [], stale: [], suspended: [], waiting: [], ended: [] };
+  for (const task of tasks) out[laneOf(task, now, agents)].push(task);
+  const at = (task) => task.last_activity_at ?? task.updated_at ?? task.finished_at ?? task.created_at;
+  for (const lane of LANES) out[lane].sort((a, b) => at(b).localeCompare(at(a)));
+  out.queued.reverse();
+  return out;
+}
+function agentGroups(agents) {
+  const live = /* @__PURE__ */ new Map();
+  const dormant = [];
+  for (const agent of agents) {
+    if (agent.dormant === true || agent.revoked) {
+      dormant.push(agent);
+      continue;
+    }
+    const kind = agent.dsh_profile !== void 0 && agent.dsh_profile !== "" ? "profile" : agent.node !== void 0 && agent.node !== "" ? "node" : "none";
+    const key = kind === "profile" ? agent.dsh_profile ?? "" : kind === "node" ? agent.node ?? "" : "";
+    const id = `${kind}:${key}`;
+    const slot = live.get(id) ?? { kind, agents: [] };
+    slot.agents.push(agent);
+    live.set(id, slot);
+  }
+  const rank = { profile: 0, node: 1, none: 2 };
+  const groups = [...live.entries()].map(([id, slot]) => ({ key: id.slice(id.indexOf(":") + 1), kind: slot.kind, agents: slot.agents })).sort((a, b) => rank[a.kind] - rank[b.kind] || a.key.localeCompare(b.key));
+  return { groups, dormant };
+}
+function waitingForExecutor(task) {
+  if (task.origin?.kind !== "local") return false;
+  return task.status === "pending" || task.quiet === true;
+}
+function selfParts(id) {
+  const parts = id.split("/");
+  if (parts[0] !== SELF_PREFIX) return {};
+  return { profile: parts[1] === "" ? void 0 : parts[1], partition: parts.slice(2).join("/") || void 0 };
+}
+function selfWorkers(tasks) {
+  const byId = /* @__PURE__ */ new Map();
+  for (const task of tasks) {
+    if (task.origin?.kind !== "local" || laneOf(task) === "ended") continue;
+    const id = task.origin.executor ?? task.assigned_to ?? SELF_PREFIX;
+    byId.set(id, [...byId.get(id) ?? [], task]);
+  }
+  const out = /* @__PURE__ */ new Map();
+  for (const [id, held] of [...byId.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+    const { profile, partition } = selfParts(id);
+    const waiting = held.filter((task) => waitingForExecutor(task));
+    const busy = held.filter((task) => !waitingForExecutor(task) && (task.status === "accepted" || task.status === "running"));
+    const worker = {
+      id,
+      profile: profile ?? held[0]?.dsh_profile,
+      partition,
+      tasks: held,
+      busy: busy.length,
+      waiting: waiting.length,
+      quiet: held.filter((task) => task.quiet === true).length
+    };
+    const key = worker.profile ?? "";
+    out.set(key, [...out.get(key) ?? [], worker]);
+  }
+  return out;
+}
+function fallbackTasks(tasks) {
+  return tasks.filter((task) => task.origin?.kind !== "local" && task.fallback_by !== void 0 && task.fallback_by !== "");
+}
+function fallbackReason(history) {
+  const entry = [...history].reverse().find((event) => event.event === "fallback");
+  if (entry === void 0) return void 0;
+  const text = entry.message ?? "";
+  if (/no worker .*online/i.test(text)) return "nobody-online";
+  if (/nobody took it in time/i.test(text)) return "waited-out";
+  return "other";
+}
+function timeline(history) {
+  const out = [];
+  for (const event of history) {
+    const empty = (event.message === void 0 || event.message === "") && event.stage === void 0;
+    if (event.event === "progress" && empty) continue;
+    const last = out.at(-1);
+    if (last !== void 0 && event.event === "progress" && last.event === "progress" && event.stage === last.stage && event.message === last.message) continue;
+    out.push(event);
+  }
+  return out.reverse();
+}
+function registeredBy(event) {
+  if (event.event !== "registered") return void 0;
+  const match = /^(\S+) runs it itself(?: \((.+)\))?$/.exec(event.message ?? "");
+  if (match === null) return void 0;
+  return match[2] === void 0 ? { by: match[1] ?? "" } : { by: match[1] ?? "", executor: match[2] };
+}
+function stageOf(task) {
+  if (task.status === "pending" || task.status === "completed" || task.status === "cancelled") return void 0;
+  return task.stage;
+}
+function cleanTaskNote(task, now, agents) {
+  if (task.status === "failed" || task.status === "dead" || task.result?.error !== void 0) {
+    const text = summarizeError(task.result?.error, task.result?.summary ?? task.message).text;
+    return text !== "" ? text : void 0;
+  }
+  const lane = laneOf(task, now, agents);
+  if (lane === "queued" || lane === "stale") {
+    const msg2 = task.message?.trim() ?? "";
+    if (msg2 === "" || msg2.startsWith("\u6B63\u5728\u7528 ")) return void 0;
+    return msg2;
+  }
+  if (lane === "running" || lane === "claimed") {
+    const todo = todoProgressOf(task);
+    if (todo?.current !== void 0 && todo.current !== "") return todo.current;
+  }
+  if (task.result !== void 0) {
+    const text = (task.result.needs_input ?? task.result.summary ?? "").trim();
+    if (text !== "") return text;
+  }
+  const msg = task.message?.trim() ?? "";
+  return msg !== "" ? msg : void 0;
+}
+function deviceOf(task) {
+  if (task.node !== void 0 && task.node.trim() !== "") return task.node.trim();
+  if (task.dsh_profile !== void 0 && task.dsh_profile.trim() !== "") return task.dsh_profile.trim();
+  const executor = task.origin?.executor;
+  if (executor !== void 0 && executor !== "") {
+    const { profile } = selfParts(executor);
+    if (profile !== void 0 && profile !== "") return profile;
+  }
+  if (task.assigned_to !== void 0 && task.assigned_to.trim() !== "") return task.assigned_to.trim();
+  return task.agent;
+}
+function deviceFiltersOf(tasks, agents, now) {
+  const map = /* @__PURE__ */ new Map();
+  const ensure = (key) => {
+    let entry = map.get(key);
+    if (entry === void 0) {
+      entry = { label: key, online: false, active: 0, total: 0 };
+      map.set(key, entry);
+    }
+    return entry;
+  };
+  const onlineKeys = /* @__PURE__ */ new Set();
+  for (const agent of agents) {
+    const isOnline = agentStatus(agent) === "online";
+    if (isOnline) {
+      if (agent.node !== void 0 && agent.node.trim() !== "") onlineKeys.add(agent.node.trim());
+      if (agent.dsh_profile !== void 0 && agent.dsh_profile.trim() !== "") onlineKeys.add(agent.dsh_profile.trim());
+      if (agent.agent_id !== "") onlineKeys.add(agent.agent_id);
+    }
+    if (agent.dormant === true || agent.revoked) continue;
+    const primary = (agent.node !== void 0 && agent.node.trim() !== "" ? agent.node.trim() : "") || (agent.dsh_profile !== void 0 && agent.dsh_profile.trim() !== "" ? agent.dsh_profile.trim() : "") || agent.agent_id;
+    if (primary !== "") {
+      const entry = ensure(primary);
+      if (isOnline) entry.online = true;
+    }
+  }
+  for (const task of tasks) {
+    const key = deviceOf(task);
+    if (key === "") continue;
+    const entry = ensure(key);
+    entry.total += 1;
+    const lane = laneOf(task, now, agents);
+    if (lane === "running" || lane === "claimed" || lane === "queued" || lane === "waiting") {
+      entry.active += 1;
+    }
+    if (onlineKeys.has(key)) entry.online = true;
+  }
+  return [...map.entries()].map(([key, item]) => ({ key, label: item.label, online: item.online, active: item.active, total: item.total })).sort((a, b) => Number(b.online) - Number(a.online) || b.active - a.active || b.total - a.total || a.key.localeCompare(b.key));
+}
+function taskTreeOf(tasks) {
+  const byId = /* @__PURE__ */ new Map();
+  for (const task of tasks) byId.set(task.task_id, task);
+  const roots = [];
+  const childrenByParent = /* @__PURE__ */ new Map();
+  for (const task of tasks) {
+    const parentId = task.parent_task_id;
+    if (parentId !== void 0 && parentId !== "" && parentId !== task.task_id && byId.has(parentId)) {
+      let cursor = parentId;
+      let cycle = false;
+      const seen = /* @__PURE__ */ new Set([task.task_id]);
+      while (cursor !== void 0 && cursor !== "") {
+        if (seen.has(cursor)) {
+          cycle = true;
+          break;
+        }
+        seen.add(cursor);
+        cursor = byId.get(cursor)?.parent_task_id;
+      }
+      if (!cycle) {
+        const list = childrenByParent.get(parentId) ?? [];
+        list.push(task);
+        childrenByParent.set(parentId, list);
+        continue;
+      }
+    }
+    roots.push(task);
+  }
+  return { roots, childrenByParent };
+}
+function answerable(task) {
+  if (task.origin?.kind === "local") return false;
+  if (task.status === "waiting_input") return true;
+  return task.question !== void 0 && (task.status === "accepted" || task.status === "running");
+}
+function durationParts(ms) {
+  if (ms === void 0 || !Number.isFinite(ms) || ms < 0) return void 0;
+  const s = ms / 1e3;
+  if (s < 60) return { value: String(Math.round(s)), unit: "s" };
+  if (s < 3600) return { value: String(Math.round(s / 60)), unit: "m" };
+  if (s < 86400) return { value: (s / 3600).toFixed(s < 36e3 ? 1 : 0), unit: "h" };
+  return { value: (s / 86400).toFixed(1), unit: "d" };
+}
+function percentOf(rate) {
+  return rate === void 0 || !Number.isFinite(rate) ? void 0 : `${Math.round(rate * 100)}%`;
+}
+
+// src/client/HubIcon.tsx
 var import_jsx_runtime = require("react/jsx-runtime");
 function HubIcon({ size = 18, active = false }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("svg", { width: size, height: size, viewBox: "0 0 18 18", fill: "none", "aria-hidden": "true", style: { opacity: active ? 1 : 0.72 }, children: [
@@ -301,7 +533,7 @@ function HubIcon({ size = 18, active = false }) {
   ] });
 }
 
-// packages/client-ui-agent-hub/src/client/source.ts
+// src/client/source.ts
 var ADMIN_BASE = "/api/agent-hub/admin";
 var SourceError = class extends Error {
   status;
@@ -414,8 +646,33 @@ async function answerTask(taskId, answer) {
   });
   return body.task;
 }
+function batchTasks(action, taskIds, reason) {
+  return send(`${ADMIN_BASE}/batch`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      action,
+      task_ids: [...taskIds],
+      ...reason !== void 0 && reason !== "" ? { reason } : {}
+    })
+  });
+}
+function takeoverLeader(reason) {
+  return send(`${ADMIN_BASE}/leader/takeover`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(reason !== void 0 && reason !== "" ? { reason } : {})
+  });
+}
+function releaseLeader() {
+  return send(`${ADMIN_BASE}/leader/release`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({})
+  });
+}
 
-// packages/client-ui-agent-hub/src/client/AgentHubPage.tsx
+// src/client/AgentHubPage.tsx
 var import_jsx_runtime2 = require("react/jsx-runtime");
 var REFRESH_MS = 1e4;
 var EMPTY = { overview: {}, agents: {}, tasks: {}, requests: {}, refreshing: false, first: true };
@@ -681,7 +938,7 @@ function useShown(target, enabled) {
   }, [target, enabled]);
   return shown;
 }
-var PARTS = ["agents", "requests", "tasks", "fallback", "ended", "metrics"];
+var PARTS = ["agents", "requests", "tasks", "fallback", "queued", "suspended", "ended", "metrics"];
 var FOLDS_KEY = "dah.embed.open";
 function readFolds() {
   try {
@@ -860,18 +1117,241 @@ function originText(task, t) {
   if (kind === "agent") return t("origin.agent");
   return void 0;
 }
-function TaskItem({ task, on, detail, now, t, onToggle, onChanged }) {
-  const progress = percent(task.progress);
-  const stage = stageOf(task);
+function LeaderBar({ overview, t, onChanged }) {
+  const [asking, setAsking] = (0, import_react.useState)(false);
+  const action = useAction(onChanged);
+  if (overview === void 0 || overview.leader === void 0 && overview.self_role === void 0) return null;
+  const isLeader = overview.self_role === "leader";
+  const selfName = overview.self_profile ?? overview.self_controller;
+  const leaderOffline = overview.leader_online === false;
+  const doTakeover = () => {
+    setAsking(false);
+    action.run(() => takeoverLeader("\u7528\u6237\u4ECE\u8C03\u5EA6\u53F0\u63A5\u7BA1"), t("leader.takeover.done"));
+  };
+  const doRelease = () => {
+    action.run(() => releaseLeader(), t("leader.release.done"));
+  };
+  return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-leader-bar", "data-offline": leaderOffline ? "true" : void 0, children: [
+    present(overview.leader) ? /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(
+      "span",
+      {
+        className: "dah-leader-pill",
+        "data-online": typeof overview.leader_online === "boolean" ? String(overview.leader_online) : void 0,
+        children: [
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-dot", "aria-hidden": "true" }),
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("span", { children: [
+            `${t("leader.label")}: ${overview.leader}`,
+            typeof overview.leader_online === "boolean" ? `\uFF08${t(overview.leader_online ? "leader.online" : "leader.offline")}\uFF09` : ""
+          ] })
+        ]
+      }
+    ) : null,
+    present(selfName) || overview.self_role !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("span", { className: "dah-leader-meta", children: [
+      present(overview.leader) ? "\xB7 " : "",
+      `${t("leader.self")}${present(selfName) ? `: ${selfName}` : ""}`,
+      overview.self_role !== void 0 ? `\uFF08${t(`leader.role.${overview.self_role}`)}\uFF09` : ""
+    ] }) : null,
+    /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("span", { className: "dah-leader-actions", children: [
+      action.done !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-done", children: action.done }) : isLeader ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("button", { type: "button", className: "dah-btn", "data-size": "sm", disabled: action.busy, onClick: doRelease, children: action.busy ? t("leader.release.busy") : t("leader.release") }) : asking ? /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("span", { className: "dah-confirm", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-muted", children: t("leader.takeover.ask") }),
+        /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("button", { type: "button", className: "dah-btn", "data-size": "sm", "data-tone": "primary", disabled: action.busy, onClick: doTakeover, children: action.busy ? t("leader.takeover.busy") : t("leader.takeover.confirm") }),
+        /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("button", { type: "button", className: "dah-btn", "data-size": "sm", "data-kind": "plain", disabled: action.busy, onClick: () => {
+          setAsking(false);
+        }, children: t("waiting.cancel.keep") })
+      ] }) : /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(
+        "button",
+        {
+          type: "button",
+          className: "dah-btn",
+          "data-size": "sm",
+          "data-tone": leaderOffline ? "primary" : void 0,
+          disabled: action.busy,
+          onClick: () => {
+            if (overview.leader_online === true) setAsking(true);
+            else doTakeover();
+          },
+          children: action.busy ? t("leader.takeover.busy") : t("leader.takeover")
+        }
+      ),
+      action.error !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-error-text", children: actionError(action.error, t) }) : null
+    ] })
+  ] });
+}
+function DeviceFilterBar({ devices, total, value, onChange, t }) {
+  if (devices.length === 0) return null;
+  return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-devices", role: "group", "aria-label": t("device.filter"), children: [
+    /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(
+      "button",
+      {
+        type: "button",
+        className: "dah-device-pill",
+        "data-on": value === "",
+        "aria-pressed": value === "",
+        onClick: () => {
+          onChange("");
+        },
+        children: [
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { children: t("device.all") }),
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-device-count", children: String(total) })
+        ]
+      }
+    ),
+    devices.map((dev) => /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(
+      "button",
+      {
+        type: "button",
+        className: "dah-device-pill",
+        "data-on": value === dev.key,
+        "aria-pressed": value === dev.key,
+        onClick: () => {
+          onChange(value === dev.key ? "" : dev.key);
+        },
+        children: [
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-dot", "data-tone": dev.online ? "online" : "offline", "aria-hidden": "true" }),
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { children: dev.label }),
+          dev.active > 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-device-count", children: String(dev.active) }) : null
+        ]
+      },
+      dev.key
+    ))
+  ] });
+}
+function CleanupStale({ ids, t, onDone }) {
+  const [asking, setAsking] = (0, import_react.useState)(false);
+  const [busy, setBusy] = (0, import_react.useState)(false);
+  const [status, setStatus] = (0, import_react.useState)(void 0);
+  const alive = (0, import_react.useRef)(true);
+  (0, import_react.useEffect)(() => () => {
+    alive.current = false;
+  }, []);
+  if (ids.length === 0) return null;
+  const run = () => {
+    setBusy(true);
+    setStatus(void 0);
+    batchTasks("cancel", ids, "\u8C03\u5EA6\u53F0\u4E00\u952E\u6E05\u7406\u6B7B\u4EFB\u52A1").then((result) => {
+      if (!alive.current) return;
+      setBusy(false);
+      setAsking(false);
+      if (result.failed.length === 0) {
+        setStatus({ kind: "done", text: t("stale.cleanup.done", { ok: result.ok.length }) });
+      } else {
+        const firstReason = result.failed[0]?.message;
+        const base = t("stale.cleanup.partial", { ok: result.ok.length, failed: result.failed.length });
+        setStatus({ kind: "partial", text: present(firstReason) ? `${base}\uFF08${firstReason}\uFF09` : base });
+      }
+      if (result.ok.length > 0) onDone?.();
+    }, (failure) => {
+      if (!alive.current) return;
+      setBusy(false);
+      setAsking(false);
+      setStatus({ kind: "error", text: actionError(failure, t) });
+    });
+  };
+  return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("span", { className: "dah-confirm", children: [
+    asking ? /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(import_jsx_runtime2.Fragment, { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-muted", children: t("stale.cleanup.ask", { n: ids.length }) }),
+      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("button", { type: "button", className: "dah-btn", "data-size": "sm", "data-tone": "danger", disabled: busy, onClick: run, children: busy ? t("stale.cleanup.busy") : t("stale.cleanup.confirm") }),
+      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("button", { type: "button", className: "dah-btn", "data-size": "sm", "data-kind": "plain", disabled: busy, onClick: () => {
+        setAsking(false);
+      }, children: t("waiting.cancel.keep") })
+    ] }) : /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(
+      "button",
+      {
+        type: "button",
+        className: "dah-btn",
+        "data-size": "sm",
+        "data-tone": "danger",
+        disabled: busy,
+        title: t("stale.cleanup.hint", { n: ids.length }),
+        onClick: () => {
+          setAsking(true);
+        },
+        children: busy ? t("stale.cleanup.busy") : t("stale.cleanup")
+      }
+    ),
+    status !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: status.kind === "done" ? "dah-done" : "dah-error-text", children: status.text }) : null
+  ] });
+}
+function StaleQuickActions({ task, t, onDone }) {
+  const cancelAct = useAction(onDone);
+  const retryAct = useAction(onDone);
+  const busy = cancelAct.busy || retryAct.busy;
+  if (cancelAct.done !== void 0) return /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-done", children: cancelAct.done });
+  if (retryAct.done !== void 0) return /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-done", children: retryAct.done });
+  return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(import_jsx_runtime2.Fragment, { children: [
+    /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(
+      "button",
+      {
+        type: "button",
+        className: "dah-btn",
+        "data-size": "sm",
+        "data-tone": "danger",
+        disabled: busy,
+        title: t("act.cancel.hint"),
+        onClick: (event) => {
+          event.stopPropagation();
+          cancelAct.run(() => cancelTask(task.task_id), t("act.cancel.done"));
+        },
+        children: cancelAct.busy ? t("act.cancel.busy") : t("act.cancel")
+      }
+    ),
+    /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(
+      "button",
+      {
+        type: "button",
+        className: "dah-btn",
+        "data-size": "sm",
+        disabled: busy,
+        title: t("act.retry.hint"),
+        onClick: (event) => {
+          event.stopPropagation();
+          retryAct.run(async () => {
+            if (!isFinished(task)) await cancelTask(task.task_id);
+            await retryTask(task.task_id);
+          }, t("act.retry.done"));
+        },
+        children: retryAct.busy ? t("act.retry.busy") : t("act.retry")
+      }
+    ),
+    cancelAct.error !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-error-text", children: actionError(cancelAct.error, t) }) : null,
+    retryAct.error !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-error-text", children: actionError(retryAct.error, t) }) : null
+  ] });
+}
+function hasDescendant(parentId, targetId, childrenByParent, depth = 0) {
+  if (targetId === void 0 || childrenByParent === void 0 || depth > 4) return false;
+  const kids = childrenByParent.get(parentId);
+  if (kids === void 0) return false;
+  for (const kid of kids) {
+    if (kid.task_id === targetId || hasDescendant(kid.task_id, targetId, childrenByParent, depth + 1)) return true;
+  }
+  return false;
+}
+function TaskItem({ task, on, detail, now, t, onToggle, onChanged, lane, agents, childrenByParent, selected, depth = 0 }) {
+  const effectiveLane = lane ?? laneOf(task, now, agents);
+  const device = deviceOf(task);
+  const todo = todoProgressOf(task);
+  const isActive = task.status === "running" || task.status === "accepted";
+  const barWidth = todo !== void 0 ? `${String(todo.percent)}%` : percent(task.progress);
+  const progressLabel = todo !== void 0 ? `${todo.ratio} \xB7 ${String(todo.percent)}%` : percent(task.progress);
+  const stage = effectiveLane === "stale" || effectiveLane === "suspended" ? void 0 : stageOf(task);
   const holder = task.origin?.kind === "local" ? task.origin.executor ?? task.assigned_to ?? task.agent : task.assigned_to !== void 0 && task.assigned_to !== task.agent ? `${task.agent} \u2192 ${task.assigned_to}` : task.agent;
+  const showFresh = effectiveLane === "running" || effectiveLane === "claimed" || effectiveLane === "stale";
+  const fresh = showFresh ? activityFreshness(task, now) : void 0;
+  const freshText = fresh !== void 0 && fresh.iso !== void 0 && fresh.ageMs !== void 0 ? fresh.tone === "fresh" ? t("fresh.active", { time: relative(fresh.iso, t, now) }) : fresh.tone === "quiet" ? t("fresh.quiet", { time: duration(fresh.iso, t, now) }) : t("fresh.stale", { time: duration(fresh.iso, t, now) }) : void 0;
   const meta = [
-    holder,
+    holder !== device ? holder : void 0,
     originText(task, t),
     task.priority === "normal" ? void 0 : t(`priority.${task.priority}`),
     task.attempts > 1 ? t("embed.attempts", { n: task.attempts }) : void 0,
-    relative(task.updated_at ?? task.created_at, t, now)
+    freshText === void 0 ? relative(task.updated_at ?? task.created_at, t, now) : void 0
   ].filter(present);
-  const note = task.result === void 0 ? task.message : [task.result.error?.code, task.result.needs_input ?? task.result.summary].filter(present).join(" ");
+  const note = cleanTaskNote(task, now, agents);
+  const outputCount = task.status === "completed" ? task.result?.output_count ?? 0 : 0;
+  const children = depth < 4 ? childrenByParent?.get(task.task_id) ?? [] : [];
+  const selectedInChildren = hasDescendant(task.task_id, selected, childrenByParent);
+  const [childrenOpen, setChildrenOpen] = (0, import_react.useState)(false);
+  const showChildren = childrenOpen || selectedInChildren;
+  const doneChildren = children.filter((child) => child.status === "completed").length;
   return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("li", { className: "dah-item", "data-on": on, children: [
     /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(
       "div",
@@ -890,47 +1370,127 @@ function TaskItem({ task, on, detail, now, t, onToggle, onChanged }) {
           /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-item-top", children: [
             /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-item-title", title: `${task.title}
 ${task.task_id}`, children: task.title }),
-            stage !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-badge", "data-tone": stage === "needs_input" || stage === "blocked" ? "pending" : task.status, children: t(`stage.${stage}`) }) : /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-badge", "data-tone": task.status, children: statusLabel(task.status, t) })
+            present(device) ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-device-tag", title: device, children: device }) : null,
+            effectiveLane === "stale" ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-badge", "data-tone": "stale", children: t("lane.stale") }) : effectiveLane === "suspended" ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-badge", "data-tone": "suspended", children: t("lane.suspended") }) : stage !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-badge", "data-tone": stage === "needs_input" || stage === "blocked" ? "pending" : task.status, children: t(`stage.${stage}`) }) : /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-badge", "data-tone": task.status, children: statusLabel(task.status, t) })
           ] }),
-          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-item-meta", title: absolute(task.created_at), children: meta.join(" \xB7 ") }),
-          progress !== void 0 && (task.status === "running" || task.status === "accepted") ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-bar", title: progress, children: /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("i", { style: { width: progress } }) }) : null,
-          present(note) ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-item-note", "data-tone": task.result?.error !== void 0 ? "failed" : void 0, title: note, children: note }) : null,
-          task.quiet === true ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-item-note", "data-tone": "quiet", children: t("task.quiet") }) : null
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("span", { className: "dah-item-meta", title: absolute(task.created_at), children: [
+            meta.join(" \xB7 "),
+            freshText !== void 0 && fresh !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(import_jsx_runtime2.Fragment, { children: [
+              meta.length > 0 ? " \xB7 " : "",
+              /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-fresh", "data-tone": fresh.tone, children: freshText })
+            ] }) : null
+          ] }),
+          barWidth !== void 0 && isActive && effectiveLane !== "stale" ? /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-progress-row", title: progressLabel, children: [
+            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-bar", children: /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("i", { style: { width: barWidth } }) }),
+            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-progress-text", children: progressLabel })
+          ] }) : null,
+          present(note) ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-item-note", "data-tone": task.result?.error !== void 0 || task.status === "failed" || task.status === "dead" ? "failed" : void 0, title: note, children: note }) : null,
+          outputCount > 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-out-pill", children: t("task.outputs", { n: outputCount }) }) : null,
+          task.quiet === true && effectiveLane !== "stale" ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-item-note", "data-tone": "quiet", children: t("task.quiet") }) : null,
+          children.length > 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(
+            "button",
+            {
+              type: "button",
+              className: "dah-child-summary",
+              "aria-expanded": showChildren,
+              onClick: (event) => {
+                event.stopPropagation();
+                setChildrenOpen((value) => !value);
+              },
+              children: [
+                /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(Caret, {}),
+                /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { children: t("task.children", { done: doneChildren, total: children.length }) })
+              ]
+            }
+          ) : null
         ]
       }
     ),
-    onChanged !== void 0 && laneOf(task) === "waiting" ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { className: "dah-item-actions", children: /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(ClearWaiting, { task, t, onDone: onChanged }) }) : null,
-    on ? detail : null
+    onChanged !== void 0 && effectiveLane === "stale" ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { className: "dah-item-actions", children: /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(StaleQuickActions, { task, t, onDone: onChanged }) }) : null,
+    onChanged !== void 0 && effectiveLane === "waiting" ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { className: "dah-item-actions", children: /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(ClearWaiting, { task, t, onDone: onChanged }) }) : null,
+    on ? detail : null,
+    children.length > 0 && showChildren ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("ul", { className: "dah-children", children: children.map((child) => /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(
+      TaskItem,
+      {
+        task: child,
+        on: selected === child.task_id,
+        detail,
+        now,
+        t,
+        onToggle,
+        onChanged,
+        agents,
+        childrenByParent,
+        selected,
+        depth: depth + 1
+      },
+      child.task_id
+    )) }) : null
   ] });
 }
-function EmbeddedTasks({ tasks, loaded, history, query, selected, elsewhere, detail, endedOpen, onEnded, now, t, onToggle, onChanged }) {
+function EmbeddedTasks({ tasks, agents, loaded, history, query, selected, elsewhere, detail, queuedOpen, onQueued, suspendedOpen, onSuspended, endedOpen, onEnded, now, t, onToggle, onChanged }) {
   const rest = (0, import_react.useMemo)(() => history ? tasks : tasks.filter((task) => needOf(task) === void 0), [tasks, history]);
-  const lanes = (0, import_react.useMemo)(() => lanesOf(rest), [rest]);
+  const { roots, childrenByParent } = (0, import_react.useMemo)(() => taskTreeOf(rest), [rest]);
+  const lanes = (0, import_react.useMemo)(() => lanesOf(roots, now, agents), [roots, now, agents]);
   const orphan = selected !== void 0 && !elsewhere && !rest.some((task) => task.task_id === selected);
-  const item = (task) => /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(TaskItem, { task, on: selected === task.task_id, detail, now, t, onToggle, onChanged }, task.task_id);
+  const item = (task, lane) => /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(
+    TaskItem,
+    {
+      task,
+      on: selected === task.task_id,
+      detail,
+      now,
+      t,
+      onToggle,
+      onChanged,
+      lane,
+      agents,
+      childrenByParent,
+      selected
+    },
+    task.task_id
+  );
   if (history) {
     return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(import_jsx_runtime2.Fragment, { children: [
       orphan ? detail : null,
       /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("p", { className: "dah-note", children: t("history.note") }),
-      tasks.length === 0 ? loaded ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(Empty, { children: query.trim() !== "" ? t("search.none", { q: query.trim() }) : t("history.empty") }) : null : /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("ul", { className: "dah-list", children: tasks.map(item) })
+      tasks.length === 0 ? loaded ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(Empty, { children: query.trim() !== "" ? t("search.none", { q: query.trim() }) : t("history.empty") }) : null : /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("ul", { className: "dah-list", children: roots.map((task) => item(task)) })
     ] });
   }
+  const hasActive = lanes.running.length + lanes.claimed.length > 0;
+  const searching = query.trim() !== "";
+  const isQueuedOpen = searching || (queuedOpen ?? !hasActive);
+  const isSuspendedOpen = searching || suspendedOpen;
+  const isEndedOpen = searching || endedOpen;
   return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(import_jsx_runtime2.Fragment, { children: [
     orphan ? detail : null,
-    tasks.length === 0 && loaded ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(Empty, { children: query.trim() !== "" ? t("search.none", { q: query.trim() }) : t("empty.tasks") }) : null,
+    tasks.length === 0 && loaded ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(Empty, { children: searching ? t("search.none", { q: query.trim() }) : t("empty.tasks") }) : null,
     DESK_LANES.filter((lane) => lanes[lane].length > 0).map((lane) => {
       const rows = lanes[lane];
-      const folded = lane === "ended" && !endedOpen;
+      const foldable = lane === "queued" || lane === "suspended" || lane === "ended";
+      const folded = lane === "queued" ? !isQueuedOpen : lane === "suspended" ? !isSuspendedOpen : lane === "ended" ? !isEndedOpen : false;
+      const toggleLane = () => {
+        if (lane === "queued") onQueued(!isQueuedOpen);
+        else if (lane === "suspended") onSuspended();
+        else if (lane === "ended") onEnded();
+      };
+      const oldestQueued = lane === "queued" ? rows[0]?.created_at : void 0;
+      const hint = lane === "ended" ? t("lane.ended.hint") : lane === "suspended" ? t("lane.suspended.hint") : lane === "stale" ? t("lane.stale.hint") : void 0;
       return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-sub", "data-lane": lane, children: [
-        lane === "ended" ? /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("button", { type: "button", className: "dah-sub-head", "data-button": "true", "aria-expanded": !folded, title: t("lane.ended.hint"), onClick: onEnded, children: [
+        foldable ? /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("button", { type: "button", className: "dah-sub-head", "data-button": "true", "aria-expanded": !folded, title: hint, onClick: toggleLane, children: [
           /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(Caret, {}),
           t(`lane.${lane}`),
-          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-count", children: String(rows.length) })
-        ] }) : /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-sub-head", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-count", children: String(rows.length) }),
+          oldestQueued !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-lane-meta", children: t("lane.queued.oldest", { time: duration(oldestQueued, t, now) }) }) : null
+        ] }) : /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-sub-head", title: hint, children: [
           t(`lane.${lane}`),
-          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-count", children: String(rows.length) })
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-count", children: String(rows.length) }),
+          lane === "stale" ? /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(import_jsx_runtime2.Fragment, { children: [
+            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-spacer" }),
+            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(CleanupStale, { ids: rows.map((row) => row.task_id), t, onDone: onChanged })
+          ] }) : null
         ] }),
-        folded ? null : /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("ul", { className: "dah-list", children: rows.map(item) })
+        folded ? null : /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("ul", { className: "dah-list", children: rows.map((row) => item(row, lane)) })
       ] }, lane);
     })
   ] });
@@ -981,9 +1541,11 @@ function AckInline({ task, t, onDone }) {
 }
 function NeedItem({ task, on, detail, now, t, onToggle, onChanged }) {
   const kind = needOf(task) ?? "failed";
+  const device = deviceOf(task);
   const holder = task.origin?.kind === "local" ? task.origin.executor ?? task.assigned_to ?? task.agent : task.assigned_to ?? task.agent;
-  const meta = [holder, originText(task, t), task.attempts > 1 ? t("embed.attempts", { n: task.attempts }) : void 0, relative(task.updated_at ?? task.created_at, t, now)].filter(present);
-  const note = kind === "answer" ? task.question?.text ?? task.result?.needs_input ?? task.message : [task.result?.error?.code, task.result?.error?.message ?? task.result?.summary ?? task.message].filter(present).join(" \xB7 ");
+  const meta = [holder !== device ? holder : void 0, originText(task, t), task.attempts > 1 ? t("embed.attempts", { n: task.attempts }) : void 0, relative(task.updated_at ?? task.created_at, t, now)].filter(present);
+  const errSummary = kind === "failed" ? summarizeError(task.result?.error, task.result?.summary ?? task.message) : void 0;
+  const note = kind === "answer" ? task.question?.text ?? task.result?.needs_input ?? task.message : errSummary?.text;
   const badge = kind === "answer" ? t("need.answer") : task.status === "dead" ? t("need.dead") : t("need.failed");
   const canAnswer = kind === "answer" && answerable(task);
   return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("li", { className: "dah-item dah-need", "data-on": on, "data-need": kind, children: [
@@ -991,6 +1553,8 @@ function NeedItem({ task, on, detail, now, t, onToggle, onChanged }) {
       /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-item-top", children: [
         /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-item-title", title: `${task.title}
 ${task.task_id}`, children: task.title }),
+        present(device) ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-device-tag", title: device, children: device }) : null,
+        errSummary?.retryable === true ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-retry-tag", children: t("task.retryable") }) : null,
         /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-badge", "data-tone": kind === "answer" ? "pending" : "failed", children: badge })
       ] }),
       /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-item-meta", title: absolute(task.created_at), children: meta.join(" \xB7 ") }),
@@ -1590,10 +2154,20 @@ function TaskDetailView({ detail, t, now, onClose, onTask, onChanged }) {
         /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("h4", { className: "dah-block-title", children: t("detail.result") }),
         /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-result", children: [
           /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { children: /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-badge", "data-tone": result.status === "completed" ? "completed" : result.status === "partial" ? "waiting" : "failed", children: result.status }) }),
-          result.error !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-error-text", children: [
-            `${t("detail.error")}: ${result.error.code ?? ""}${result.error.message !== void 0 && result.error.message !== "" ? ` \u2014 ${result.error.message}` : ""}`,
-            result.error.retryable ? ` (${t("detail.retryable")})` : ""
-          ] }) : null,
+          result.error !== void 0 ? (() => {
+            const errSummary = summarizeError(result.error, result.summary);
+            const rawDetail = `${result.error.code ?? ""}${result.error.message !== void 0 && result.error.message !== "" ? `${result.error.code ? " \u2014 " : ""}${result.error.message}` : ""}`;
+            return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(import_jsx_runtime2.Fragment, { children: [
+              /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-error-text", children: [
+                `${t("detail.error")}: ${errSummary.text !== "" ? errSummary.text : rawDetail}`,
+                errSummary.retryable || result.error.retryable ? ` (${t("detail.retryable")})` : ""
+              ] }),
+              errSummary.hasRaw && present(rawDetail) ? /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-block", children: [
+                /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("h5", { className: "dah-block-title", children: t("detail.error.raw") }),
+                /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("pre", { className: "dah-pre", children: rawDetail })
+              ] }) : null
+            ] });
+          })() : null,
           result.summary !== void 0 && result.summary !== "" ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("pre", { className: "dah-pre", children: result.summary }) : null,
           result.needs_input !== void 0 && result.needs_input !== "" ? /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-text", children: [
             /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("b", { children: [
@@ -1749,6 +2323,7 @@ function AgentHubPage({ t, embedded = false, onOverview }) {
   const [auto, setAuto] = (0, import_react.useState)(true);
   const [selected, setSelected] = (0, import_react.useState)(void 0);
   const [query, setQuery] = (0, import_react.useState)("");
+  const [device, setDevice] = (0, import_react.useState)("");
   const needRef = (0, import_react.useRef)(null);
   const rootRef = (0, import_react.useRef)(null);
   const shown = useShown(rootRef, embedded);
@@ -1770,7 +2345,13 @@ function AgentHubPage({ t, embedded = false, onOverview }) {
   const otherStates = countsText(statCounts.counts, t, (status) => status !== "online" && statCounts.counts[status] > 0);
   const pendingRequests = overview?.pending_requests ?? 0;
   const allTasks = board.tasks.data?.tasks ?? [];
-  const tasks = (0, import_react.useMemo)(() => query.trim() === "" ? allTasks : allTasks.filter((task) => matchesQuery(task, query)), [allTasks, query]);
+  const deviceFilters = (0, import_react.useMemo)(() => deviceFiltersOf(allTasks, agents, now), [allTasks, agents, now]);
+  const tasks = (0, import_react.useMemo)(() => {
+    let list = allTasks;
+    if (device !== "") list = list.filter((task) => deviceOf(task) === device);
+    if (query.trim() !== "") list = list.filter((task) => matchesQuery(task, query));
+    return list;
+  }, [allTasks, device, query]);
   const agentOptions = (0, import_react.useMemo)(() => {
     const set = /* @__PURE__ */ new Set();
     for (const agent of agents) set.add(agent.agent_id);
@@ -1909,7 +2490,7 @@ function AgentHubPage({ t, embedded = false, onOverview }) {
     )
   ] });
   if (embedded) {
-    const isOpen = (part) => folds[part] ?? (part === "ended" || part === "metrics" ? false : part !== "requests" || pendingRequests > 0 || requestStatus !== "pending");
+    const isOpen = (part) => folds[part] ?? (part === "ended" || part === "suspended" || part === "metrics" ? false : part !== "requests" || pendingRequests > 0 || requestStatus !== "pending");
     const flip = (part) => {
       const next = !isOpen(part);
       setFolds((previous) => ({ ...previous, [part]: next }));
@@ -1918,10 +2499,10 @@ function AgentHubPage({ t, embedded = false, onOverview }) {
     const need = inHistory ? [] : needsYou(allTasks);
     const needShown = inHistory ? [] : needsYou(tasks);
     const moving = allTasks.filter((task) => {
-      const lane = laneOf(task);
+      const lane = laneOf(task, now, agents);
       return lane === "running" || lane === "claimed";
     }).length;
-    const queued = allTasks.filter((task) => laneOf(task) === "queued").length;
+    const queued = allTasks.filter((task) => laneOf(task, now, agents) === "queued").length;
     const fallback = inHistory ? [] : fallbackTasks(tasks);
     const requestCount = board.requests.data === void 0 ? "" : String(board.requests.data.requests.length);
     const loadedTasks = board.tasks.data !== void 0;
@@ -2030,6 +2611,7 @@ function AgentHubPage({ t, embedded = false, onOverview }) {
         ] }),
         /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("button", { type: "button", className: "dah-btn", "data-size": "sm", "data-kind": "plain", disabled: board.refreshing, onClick: refresh, children: board.refreshing ? t("refreshing") : t("refresh") })
       ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(LeaderBar, { overview, t, onChanged: refresh }),
       nothing ? board.first || board.lastError === void 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(Empty, { children: t("loading") }) : failedAlert : /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(import_jsx_runtime2.Fragment, { children: [
         staleAlert,
         summary,
@@ -2059,19 +2641,29 @@ function AgentHubPage({ t, embedded = false, onOverview }) {
             },
             tools: taskTools,
             children: [
+              /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(DeviceFilterBar, { devices: deviceFilters, total: allTasks.length, value: device, onChange: setDevice, t }),
               /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(SearchBox, { value: query, onChange: setQuery, found: loadedTasks ? tasks.length : void 0, t }),
               /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(SectionError, { error: board.tasks.error, t }),
               /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(
                 EmbeddedTasks,
                 {
                   tasks,
+                  agents,
                   loaded: loadedTasks,
                   history: inHistory,
                   query,
                   selected,
                   elsewhere: selectedInNeed,
                   detail: detailNode,
-                  endedOpen: isOpen("ended") || query.trim() !== "",
+                  queuedOpen: folds.queued,
+                  onQueued: (next) => {
+                    setFolds((previous) => ({ ...previous, queued: next }));
+                  },
+                  suspendedOpen: isOpen("suspended"),
+                  onSuspended: () => {
+                    flip("suspended");
+                  },
+                  endedOpen: isOpen("ended"),
                   onEnded: () => {
                     flip("ended");
                   },
@@ -2157,6 +2749,9 @@ function AgentHubPage({ t, embedded = false, onOverview }) {
   }
   return /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { className: "dah-page", children: /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "dah-inner", children: [
     header,
+    /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(LeaderBar, { overview, t, onChanged: () => {
+      load(true);
+    } }),
     staleAlert,
     overviewBlock,
     pendingRequests > 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { className: "dah-alert", "data-kind": "warn", children: t("approve.hint", { n: pendingRequests }) }) : null,
@@ -2235,10 +2830,14 @@ function AgentHubPage({ t, embedded = false, onOverview }) {
                 ] }),
                 /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("td", { className: "dah-num", children: String(task.attempts) }),
                 /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("td", { className: "dah-nowrap", title: absolute(task.created_at), children: relative(task.created_at, t, now) }),
-                /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("td", { children: task.result === void 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-muted dah-clip", title: task.message, children: task.message ?? t("value.none") }) : /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("span", { className: "dah-clip", title: task.result.summary, children: [
-                  task.result.error !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-error-text", children: `${task.result.error.code ?? ""} ` }) : null,
-                  task.result.summary !== void 0 && task.result.summary !== "" ? task.result.summary : t("value.none")
-                ] }) })
+                /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("td", { children: (() => {
+                  if (task.result?.error !== void 0 || task.status === "failed" || task.status === "dead") {
+                    const errSummary = summarizeError(task.result?.error, task.result?.summary ?? task.message);
+                    return /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dah-clip dah-error-text", title: errSummary.text, children: errSummary.text !== "" ? errSummary.text : t("value.none") });
+                  }
+                  const note = cleanTaskNote(task, now, agents);
+                  return /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: task.result === void 0 ? "dah-muted dah-clip" : "dah-clip", title: note, children: note ?? t("value.none") });
+                })() })
               ]
             },
             task.task_id
@@ -2259,7 +2858,7 @@ function AgentHubPage({ t, embedded = false, onOverview }) {
   ] }) });
 }
 
-// packages/client-ui-agent-hub/src/client/board-tabs.ts
+// src/client/board-tabs.ts
 var REGISTRY_KEY = "__dshRouterBoardTabs__";
 var REGISTRY_VERSION = 1;
 function guard(read, fallback) {
@@ -2394,7 +2993,7 @@ function boardTabs() {
   return created;
 }
 
-// packages/client-ui-agent-hub/src/client/locales.ts
+// src/client/locales.ts
 var NS = "agentHub";
 var zh = {
   "page.title": "Agent \u8C03\u5EA6",
@@ -2549,6 +3148,11 @@ var zh = {
   "lane.queued": "\u6392\u961F",
   "lane.claimed": "\u5DF2\u9886\u53D6",
   "lane.running": "\u8FDB\u884C\u4E2D",
+  "lane.stale": "\u7591\u4F3C\u5361\u6B7B",
+  "lane.stale.hint": "\u6240\u5C5E\u6267\u884C\u8005\u79BB\u7EBF\u6216\u957F\u671F\u65E0\u52A8\u9759\uFF0C\u5EFA\u8BAE\u53D6\u6D88\u6216\u91CD\u8BD5",
+  "lane.suspended": "\u5DF2\u6302\u8D77",
+  "lane.suspended.hint": "\u7B49\u5F85\u524D\u7F6E\u4EFB\u52A1\u6216\u4EBA\u5DE5\u6062\u590D",
+  "lane.queued.oldest": "\u6700\u65E9\u7B49\u4E86 {time}",
   "lane.waiting": "\u7B49\u4F60\u56DE\u590D",
   "lane.ended": "\u5DF2\u7ED3\u675F",
   "lane.ended.hint": "\u5B8C\u6210 12 \u5C0F\u65F6\u3001\u5931\u8D25 2 \u5929\u540E\u81EA\u52A8\u6536\u8FDB\u5386\u53F2",
@@ -2629,6 +3233,8 @@ var zh = {
   "phase.running": "\u6267\u884C\u4E2D",
   "phase.waiting_input": "\u7B49\u4F60\u56DE\u7B54",
   "phase.blocked": "\u5361\u4F4F",
+  "phase.suspended": "\u5DF2\u6302\u8D77",
+  "phase.stale": "\u7591\u4F3C\u5361\u6B7B",
   "phase.completed": "\u5B8C\u6210",
   "phase.failed": "\u5931\u8D25",
   "phase.cancelled": "\u53D6\u6D88",
@@ -2703,7 +3309,41 @@ var zh = {
   "error.hub.config": "DSH \u8FD8\u6CA1\u914D\u7F6E\u8C03\u5EA6\u4E2D\u5FC3\uFF1A\u5728 <DSH home>/agent-hub/controller.env \u5199\u597D DSH_HUB_URL \u548C DSH_HUB_TOKEN\uFF0C\u7136\u540E\u91CD\u542F DSH\u3002",
   "error.hub.token": "hub \u4E0D\u8BA4\u8FD9\u53F0 DSH \u7684\u4EE4\u724C\uFF1A\u5728 hub \u4E0A\u91CD\u65B0\u7B7E\u53D1\uFF08controller add\uFF09\uFF0C\u6362\u6389 controller.env \u91CC\u7684 DSH_HUB_TOKEN\u3002",
   "error.hub.other": "\u8C03\u5EA6\u4E2D\u5FC3\u51FA\u9519\u4E86\uFF08{code}\uFF09\uFF0C\u7A0D\u540E\u4F1A\u81EA\u52A8\u91CD\u8BD5\u3002",
-  "empty.tasks": "\u73B0\u5728\u6CA1\u6709\u4EFB\u52A1\u3002\u5728\u5BF9\u8BDD\u91CC\u8BA9 DSH \u7528 task_dispatch \u6D3E\u6D3B\uFF0C\u4EFB\u52A1\u4F1A\u51FA\u73B0\u5728\u8FD9\u91CC\u3002"
+  "empty.tasks": "\u73B0\u5728\u6CA1\u6709\u4EFB\u52A1\u3002\u5728\u5BF9\u8BDD\u91CC\u8BA9 DSH \u7528 task_dispatch \u6D3E\u6D3B\uFF0C\u4EFB\u52A1\u4F1A\u51FA\u73B0\u5728\u8FD9\u91CC\u3002",
+  // Track 3: leader bar, device filters, stale cleanup, freshness, subtasks, error tags.
+  "leader.label": "Leader",
+  "leader.online": "\u5728\u7EBF",
+  "leader.offline": "\u79BB\u7EBF",
+  "leader.self": "\u672C\u673A",
+  "leader.role.leader": "Leader",
+  "leader.role.follower": "\u6267\u884C\u65B9",
+  "leader.takeover": "\u63A5\u7BA1\u4E3A Leader",
+  "leader.takeover.busy": "\u63A5\u7BA1\u4E2D\u2026",
+  "leader.takeover.done": "\u5DF2\u63A5\u7BA1",
+  "leader.takeover.ask": "\u786E\u8BA4\u63A5\u7BA1\uFF1F",
+  "leader.takeover.confirm": "\u786E\u8BA4\u63A5\u7BA1",
+  "leader.release": "\u9000\u56DE",
+  "leader.release.busy": "\u9000\u56DE\u4E2D\u2026",
+  "leader.release.done": "\u5DF2\u9000\u56DE",
+  "device.all": "\u5168\u90E8",
+  "device.filter": "\u6309\u8BBE\u5907\u7B5B\u9009",
+  "stale.cleanup": "\u4E00\u952E\u6E05\u7406",
+  "stale.cleanup.hint": "\u6279\u91CF\u53D6\u6D88\u8FD9 {n} \u4E2A\u7591\u4F3C\u5361\u6B7B\u7684\u4EFB\u52A1",
+  "stale.cleanup.ask": "\u53D6\u6D88\u8FD9 {n} \u4E2A\u6B7B\u4EFB\u52A1\uFF1F",
+  "stale.cleanup.confirm": "\u786E\u8BA4\u6E05\u7406",
+  "stale.cleanup.busy": "\u6E05\u7406\u4E2D\u2026",
+  "stale.cleanup.done": "\u5DF2\u6E05\u7406 {ok} \u4E2A",
+  "stale.cleanup.partial": "\u5DF2\u6E05\u7406 {ok} \u4E2A\uFF0C{failed} \u4E2A\u5931\u8D25",
+  "fresh.active": "\u52A8\u9759 {time}",
+  "fresh.quiet": "\u5B89\u9759 {time}",
+  "fresh.stale": "\u65E0\u52A8\u9759 {time}",
+  "task.outputs": "\u4EA7\u51FA {n} \u4E2A\u6587\u4EF6",
+  "task.children": "\u5B50\u4EFB\u52A1 {done}/{total}",
+  "task.retryable": "\u53EF\u91CD\u8BD5",
+  "act.cancel": "\u53D6\u6D88",
+  "act.cancel.busy": "\u53D6\u6D88\u4E2D\u2026",
+  "act.cancel.hint": "\u53D6\u6D88\u8FD9\u4E2A\u4EFB\u52A1",
+  "detail.error.raw": "\u539F\u59CB\u9519\u8BEF"
 };
 var en = {
   "page.title": "Agent hub",
@@ -2857,6 +3497,11 @@ var en = {
   "lane.queued": "Queued",
   "lane.claimed": "Claimed",
   "lane.running": "Running",
+  "lane.stale": "Stale",
+  "lane.stale.hint": "Executor offline or silent for too long; cancel or retry",
+  "lane.suspended": "Suspended",
+  "lane.suspended.hint": "Waiting on dependencies or manual resume",
+  "lane.queued.oldest": "oldest waiting {time}",
   "lane.waiting": "Waiting on you",
   "lane.ended": "Ended",
   "lane.ended.hint": "moves to history 12 h after done, 2 days after failing",
@@ -2937,6 +3582,8 @@ var en = {
   "phase.running": "running",
   "phase.waiting_input": "waiting on you",
   "phase.blocked": "blocked",
+  "phase.suspended": "suspended",
+  "phase.stale": "stale",
   "phase.completed": "completed",
   "phase.failed": "failed",
   "phase.cancelled": "cancelled",
@@ -3010,11 +3657,44 @@ var en = {
   "error.hub.config": "This DSH has no hub configured: set DSH_HUB_URL and DSH_HUB_TOKEN in <DSH home>/agent-hub/controller.env, then restart DSH.",
   "error.hub.token": "The hub refuses this DSH's token: issue a new one on the hub (controller add) and replace DSH_HUB_TOKEN in controller.env.",
   "error.hub.other": "The hub had an error ({code}); it will be tried again.",
-  "empty.tasks": "No tasks right now. Ask DSH in chat to send one with task_dispatch and it shows up here."
+  "empty.tasks": "No tasks right now. Ask DSH in chat to send one with task_dispatch and it shows up here.",
+  "leader.label": "Leader",
+  "leader.online": "online",
+  "leader.offline": "offline",
+  "leader.self": "This device",
+  "leader.role.leader": "Leader",
+  "leader.role.follower": "Follower",
+  "leader.takeover": "Take over as Leader",
+  "leader.takeover.busy": "Taking over\u2026",
+  "leader.takeover.done": "Taken over",
+  "leader.takeover.ask": "Take over?",
+  "leader.takeover.confirm": "Confirm",
+  "leader.release": "Release",
+  "leader.release.busy": "Releasing\u2026",
+  "leader.release.done": "Released",
+  "device.all": "All",
+  "device.filter": "Filter by device",
+  "stale.cleanup": "Clean up all",
+  "stale.cleanup.hint": "Cancel all {n} stale tasks",
+  "stale.cleanup.ask": "Cancel {n} stale tasks?",
+  "stale.cleanup.confirm": "Confirm",
+  "stale.cleanup.busy": "Cleaning\u2026",
+  "stale.cleanup.done": "Cleaned {ok}",
+  "stale.cleanup.partial": "Cleaned {ok}, {failed} failed",
+  "fresh.active": "active {time}",
+  "fresh.quiet": "quiet {time}",
+  "fresh.stale": "silent {time}",
+  "task.outputs": "{n} outputs",
+  "task.children": "Subtasks {done}/{total}",
+  "task.retryable": "Retryable",
+  "act.cancel": "Cancel",
+  "act.cancel.busy": "Cancelling\u2026",
+  "act.cancel.hint": "Cancel this task",
+  "detail.error.raw": "Raw error"
 };
 var DICTIONARIES = { zh: { ...zh }, en: { ...en } };
 
-// packages/client-ui-agent-hub/src/client/styles.ts
+// src/client/styles.ts
 var STYLE_KEY = "dsh-client-ui-agent-hub/AgentHubPage.css";
 var AGENT_HUB_CSS = `
 .dah-page {
@@ -3471,6 +4151,100 @@ body[data-ds-dark-theme] .dah-need-card:not([data-empty="true"]) { background: v
 @media (prefers-reduced-motion: reduce) {
   .dah-switch-track, .dah-switch-track::after, .dah-more .dah-caret { transition: none; }
 }
+
+/* ---------- Track 3: leader bar, device pills, stale/suspended lanes, freshness, subtasks, badges ---------- */
+.dah-page [data-tone="stale"] { --dah-tone: var(--dah-bad); }
+.dah-page [data-tone="suspended"] { --dah-tone: var(--dah-idle); }
+
+.dah-leader-bar {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 8px 12px; border-radius: 14px; background: var(--dah-fill);
+  font-size: 12px; line-height: 18px; color: var(--dah-text-2);
+}
+.dah-leader-bar[data-offline="true"] {
+  background: color-mix(in srgb, var(--dah-warn) 12%, var(--dah-base));
+}
+.dah-leader-pill {
+  display: inline-flex; align-items: center; gap: 6px; min-width: 0;
+  font-weight: 500; color: var(--dah-text);
+}
+.dah-leader-pill .dah-dot { width: 7px; height: 7px; }
+.dah-leader-pill[data-online="true"] .dah-dot { background: var(--dah-ok); }
+.dah-leader-pill[data-online="false"] .dah-dot { background: var(--dah-bad); }
+.dah-leader-meta { color: var(--dah-text-2); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dah-leader-actions { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+.dah-devices {
+  display: flex; align-items: center; gap: 6px; margin: 0 -12px; padding: 0 12px 2px;
+  overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: thin;
+}
+.dah-device-pill {
+  flex: none; display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 11px;
+  border: 0; border-radius: 999px; background: var(--dah-fill); color: var(--dah-text-2);
+  font-size: 12px; line-height: 16px; font-weight: 500; cursor: pointer; white-space: nowrap;
+  transition: background 0.15s, color 0.15s;
+}
+.dah-device-pill:hover { background: var(--dah-hover); color: var(--dah-text); }
+.dah-device-pill[data-on="true"] { background: var(--dah-accent-soft); color: var(--dah-accent); }
+.dah-device-pill .dah-dot { width: 6px; height: 6px; }
+.dah-device-count { font-family: var(--dah-mono); font-size: 11px; color: var(--dah-text-3); font-variant-numeric: tabular-nums; }
+.dah-device-pill[data-on="true"] .dah-device-count { color: var(--dah-accent); }
+
+.dah-sub[data-lane="stale"] {
+  padding: 8px 10px 6px; margin: 4px -10px; border-radius: 14px;
+  background: color-mix(in srgb, var(--dah-bad) 7%, var(--dah-base));
+}
+.dah-sub[data-lane="stale"] > .dah-sub-head {
+  color: var(--dah-bad); flex-wrap: wrap;
+}
+.dah-sub[data-lane="stale"] > .dah-sub-head .dah-count {
+  background: color-mix(in srgb, var(--dah-bad) 14%, transparent); color: var(--dah-bad); font-weight: 600;
+}
+.dah-sub[data-lane="suspended"] > .dah-sub-head { color: var(--dah-text-3); }
+.dah-lane-meta { font-size: 11.5px; font-weight: 400; color: var(--dah-text-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+.dah-fresh { font-size: 11.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.dah-fresh[data-tone="fresh"] { color: var(--dah-text-3); }
+.dah-fresh[data-tone="quiet"] { color: var(--dah-warn); font-weight: 500; }
+.dah-fresh[data-tone="stale"] { color: var(--dah-bad); font-weight: 500; }
+
+.dah-device-tag {
+  display: inline-flex; align-items: center; height: 18px; padding: 0 7px; border-radius: 999px;
+  background: var(--dah-fill-2); color: var(--dah-text-2); font-size: 11px; line-height: 16px;
+  font-weight: 500; white-space: nowrap; max-width: 120px; overflow: hidden; text-overflow: ellipsis;
+}
+.dah-retry-tag {
+  display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 999px;
+  background: color-mix(in srgb, var(--dah-warn) 14%, transparent); color: var(--dah-warn);
+  font-size: 11.5px; line-height: 16px; font-weight: 500; white-space: nowrap; flex: none;
+}
+.dah-out-pill {
+  display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 999px;
+  background: color-mix(in srgb, var(--dah-ok) 14%, transparent); color: var(--dah-ok);
+  font-size: 11.5px; line-height: 16px; font-weight: 500; white-space: nowrap; align-self: flex-start; margin-top: 2px;
+}
+
+.dah-progress-row { display: flex; align-items: center; gap: 8px; margin: 4px 0 2px; min-width: 0; }
+.dah-progress-row .dah-bar { flex: 1 1 auto; width: auto; margin: 0; }
+.dah-progress-text { flex: none; font-family: var(--dah-mono); font-size: 11.5px; line-height: 16px; color: var(--dah-text-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+.dah-child-summary {
+  align-self: flex-start; display: inline-flex; align-items: center; gap: 4px;
+  height: 24px; margin: 2px 0 0 -4px; padding: 0 8px 0 4px; border: 0; border-radius: 999px;
+  background: transparent; color: var(--dah-text-2); font-size: 12px; line-height: 16px; font-weight: 500;
+  cursor: pointer; transition: background 0.15s;
+}
+.dah-child-summary:hover { background: var(--dah-hover); color: var(--dah-text); }
+.dah-child-summary .dah-caret { width: 14px; height: 14px; transition: transform 0.15s; }
+.dah-child-summary[aria-expanded="true"] .dah-caret { transform: rotate(90deg); }
+.dah-children {
+  margin: 2px 0 4px 12px; padding: 0 0 0 10px; list-style: none;
+  border-left: 2px solid var(--dah-line); display: flex; flex-direction: column; gap: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dah-device-pill, .dah-child-summary, .dah-child-summary .dah-caret { transition: none; }
+}
 `;
 function installStyles() {
   if (typeof document === "undefined") return;
@@ -3483,7 +4257,7 @@ function installStyles() {
   document.head.appendChild(tag);
 }
 
-// packages/client-ui-agent-hub/src/client/index.ts
+// src/client/index.ts
 var PANEL_ID = "agent-hub/page";
 var BOARD_TAB_ID = "agent-hub";
 var BOARD_TAB_ORDER = -100;

@@ -8,7 +8,7 @@
  * its question. It cannot dispatch or approve — that stays with DSH (the model tools).
  */
 
-import type { AgentsDoc, MetricsDoc, Overview, RequestsDoc, SessionDoc, TaskDoc, TaskFilter, TaskRow, TasksDoc, TimelineDoc } from './contract.ts'
+import type { AgentsDoc, BatchResult, LeaderActionResult, MetricsDoc, Overview, RequestsDoc, SessionDoc, TaskDoc, TaskFilter, TaskRow, TasksDoc, TimelineDoc } from './contract.ts'
 
 /** Where the host bridge lives. Mirrors `BRIDGE_BASE` in host-agent-hub/bridge.js. */
 export const ADMIN_BASE = '/api/agent-hub/admin'
@@ -151,4 +151,35 @@ export async function answerTask(taskId: string, answer: string): Promise<TaskRo
     body: JSON.stringify({ task_id: taskId, answer }),
   })
   return body.task
+}
+
+/** Batch cancel, ack, or retry a list of tasks. */
+export function batchTasks(action: 'cancel' | 'ack' | 'retry', taskIds: readonly string[], reason?: string): Promise<BatchResult> {
+  return send<BatchResult>(`${ADMIN_BASE}/batch`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      action,
+      task_ids: [...taskIds],
+      ...(reason !== undefined && reason !== '' ? { reason } : {}),
+    }),
+  })
+}
+
+/** Take over as the leader controller. */
+export function takeoverLeader(reason?: string): Promise<LeaderActionResult> {
+  return send<LeaderActionResult>(`${ADMIN_BASE}/leader/takeover`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(reason !== undefined && reason !== '' ? { reason } : {}),
+  })
+}
+
+/** Release the local leader override and return to follower mode. */
+export function releaseLeader(): Promise<LeaderActionResult> {
+  return send<LeaderActionResult>(`${ADMIN_BASE}/leader/release`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({}),
+  })
 }

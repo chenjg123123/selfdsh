@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { DESK_LANES, LANES, agentGroups, matchesQuery, needOf, needsYou, retryable, answerable, durationParts, percentOf, clearActionOf, fallbackReason, fallbackTasks, laneOf, lanesOf, registeredBy, selfParts, selfWorkers, stageOf, timeline } from '../src/client/desk.ts'
+import {
+  DESK_LANES, LANES, STALE_OFFLINE_MINUTES,
+  agentGroups, answerable, cleanTaskNote, clearActionOf, deviceFiltersOf, deviceOf,
+  durationParts, fallbackReason, fallbackTasks, isStaleTask, isSuspendedTask,
+  laneOf, lanesOf, matchesQuery, needOf, needsYou, percentOf, registeredBy,
+  retryable, selfParts, selfWorkers, stageOf, taskTreeOf, timeline,
+} from '../src/client/desk.ts'
+import { activityFreshness, summarizeError, todoProgressOf } from '../src/client/format.ts'
 
 const task = (over = {}) => ({ task_id: 't', agent: 'pool:code', type: 'code', title: 'x', status: 'running', priority: 'normal', attempts: 1, created_at: '2026-11-24T10:00:00.000Z', depends_on: [], ...over })
 const agent = (over = {}) => ({ agent_id: 'a', capabilities: [], revoked: false, online: true, running_tasks: [], ...over })
@@ -13,7 +20,7 @@ test('lanes: status and stage decide; a question waits on you even before it end
   assert.equal(laneOf(task({ status: 'completed', result: { status: 'partial', needs_input: 'keep the old API?', output_count: 0 } })), 'waiting')
   assert.equal(laneOf(task({ status: 'completed', result: { status: 'completed', output_count: 0 } })), 'ended')
   for (const status of ['failed', 'cancelled', 'dead']) assert.equal(laneOf(task({ status })), 'ended')
-  assert.deepEqual(LANES, ['queued', 'claimed', 'running', 'waiting', 'ended'])
+  assert.deepEqual(LANES, ['queued', 'claimed', 'running', 'stale', 'suspended', 'waiting', 'ended'])
 })
 
 test('lanesOf: newest activity first, the queue oldest first', () => {
@@ -153,7 +160,7 @@ test('needsYou: questions first, then failures, newest first within each', () =>
     task({ task_id: 'q-new', status: 'running', stage: 'needs_input', updated_at: '2026-11-24T10:08:00.000Z' }),
   ])
   assert.deepEqual(list.map(t => t.task_id), ['q-new', 'q-old', 'f-new', 'f-old'])
-  assert.deepEqual(DESK_LANES, ['running', 'claimed', 'queued', 'ended'])
+  assert.deepEqual(DESK_LANES, ['running', 'claimed', 'stale', 'queued', 'suspended', 'ended'])
 })
 
 test('matchesQuery: every word must appear somewhere, any case; empty matches all', () => {
@@ -170,4 +177,157 @@ test('matchesQuery: every word must appear somewhere, any case; empty matches al
 test('retryable: only a task that ended without success', () => {
   for (const status of ['failed', 'dead', 'cancelled']) assert.equal(retryable(task({ status })), true)
   for (const status of ['pending', 'accepted', 'running', 'completed']) assert.equal(retryable(task({ status })), false)
+})
+
+test('summarizeError: classifies Cloudflare 520 HTML, 429, 401, timeout, network, workspace, and cleans fallback', () => {
+  const cfHtml = '<!DOCTYPE html><html><head><title>api.example.com | 520: Web server is returning an unknown error</title></head><body>Cloudflare</body></html>'
+  const cf = summarizeError({ code: 'HTTP_520', message: cfHtml, retryable: false })
+  assert.equal(cf.text, '模型网关 520（上游临时异常），可重试')
+  assert.equal(cf.retryable, true)
+  assert.equal(cf.hasRaw, true)
+
+  const gw = summarizeError({ message: 'Status 502 Bad Gateway', retryable: false })
+  assert.equal(gw.text, '模型网关 502（上游临时异常），可重试')
+  assert.equal(gw.retryable, true)
+
+  const rl = summarizeError({ code: 'RATE_LIMIT', message: 'HTTP 429 Too Many Requests', retryable: true })
+  assert.equal(rl.text, '触发限流（429），稍后可重试')
+  assert.equal(rl.retryable, true)
+
+  const auth = summarizeError({ code: 'AUTH', message: '401 Unauthorized: invalid api key', retryable: false })
+  assert.equal(auth.text, '鉴权失败（需检查令牌或登录状态）')
+  assert.equal(auth.retryable, false)
+
+  const timeout = summarizeError({ code: 'EXEC_TIMEOUT', message: 'command timed out after 300s', retryable: true })
+  assert.equal(timeout.text, '执行超时，可重试或调大时限')
+  assert.equal(timeout.retryable, true)
+
+  const net = summarizeError({ message: 'ECONNREFUSED 127.0.0.1:7890', retryable: false })
+  assert.equal(net.text, '网络连接失败，可重试')
+  assert.equal(net.retryable, true)
+
+  const ws = summarizeError({ code: 'WORKSPACE_MISSING', message: '/missing/dir', retryable: false })
+  assert.equal(ws.text, '工作区未配置或路径不存在')
+  assert.equal(ws.retryable, false)
+
+  const hubSummary = summarizeError({ code: 'X', summary: '自定义摘要', message: 'raw detail', retryable: true })
+  assert.deepEqual(hubSummary, { text: '自定义摘要', retryable: true, hasRaw: true })
+
+  const longLine = `<div>  ${'a'.repeat(180)}  </div>\nsecond line`
+  const fb = summarizeError({ message: longLine, retryable: false })
+  assert.equal(fb.text.length, 140)
+  assert.equal(fb.text.endsWith('…'), true)
+  assert.equal(fb.hasRaw, true)
+})
+
+test('activityFreshness: fresh (<10m), quiet (10..20m), stale (>=20m) using priority timestamps', () => {
+  const now = Date.parse('2026-11-24T11:00:00.000Z')
+  assert.equal(activityFreshness({ last_activity_at: '2026-11-24T10:55:00.000Z', updated_at: '2026-11-24T10:00:00.000Z' }, now).tone, 'fresh')
+  assert.equal(activityFreshness({ session_updated_at: '2026-11-24T10:46:00.000Z', created_at: '2026-11-24T09:00:00.000Z' }, now).tone, 'quiet')
+  const stale = activityFreshness({ updated_at: '2026-11-24T10:35:00.000Z' }, now)
+  assert.equal(stale.tone, 'stale')
+  assert.equal(stale.ageMs, 25 * 60_000)
+})
+
+test('todoProgressOf: reads structured todos or parses leading [done/total] / done/total message', () => {
+  assert.deepEqual(
+    todoProgressOf({ todos: { done: 3, total: 7, current: '写单元测试' } }),
+    { done: 3, total: 7, current: '写单元测试', ratio: '3/7', percent: 43 },
+  )
+  assert.deepEqual(
+    todoProgressOf({ message: '[2/5] 更新样式' }),
+    { done: 2, total: 5, current: '更新样式', ratio: '2/5', percent: 40 },
+  )
+  assert.deepEqual(
+    todoProgressOf({ message: '3/4 构建客户端' }),
+    { done: 3, total: 4, current: '构建客户端', ratio: '3/4', percent: 75 },
+  )
+  assert.equal(todoProgressOf({ message: '2026/11/24 daily build' }), undefined)
+  assert.equal(todoProgressOf({ message: '5/3 invalid' }), undefined)
+})
+
+test('isSuspendedTask and isStaleTask: suspended & stale lane classification', () => {
+  const now = Date.parse('2026-11-24T12:00:00.000Z')
+  assert.equal(STALE_OFFLINE_MINUTES, 30)
+
+  const suspByPhase = task({ status: 'running', phase: 'suspended' })
+  const suspByMsg = task({ status: 'running', stage: 'blocked', message: '已挂起：等待前置任务完成' })
+  assert.equal(isSuspendedTask(suspByPhase), true)
+  assert.equal(isSuspendedTask(suspByMsg), true)
+  assert.equal(laneOf(suspByPhase, now), 'suspended')
+  assert.equal(laneOf(suspByMsg, now), 'suspended')
+  assert.equal(isSuspendedTask(task({ status: 'completed', phase: 'suspended' })), false)
+
+  // Local pending task older than 30 min -> stale
+  const oldLocalPending = task({ status: 'pending', origin: { kind: 'local', executor: 'dsh-self/mac/p1' }, updated_at: '2026-11-24T11:20:00.000Z' })
+  assert.equal(isStaleTask(oldLocalPending, now), true)
+  assert.equal(laneOf(oldLocalPending, now), 'stale')
+
+  // Local pending task younger than 30 min -> queued
+  const freshLocalPending = task({ status: 'pending', origin: { kind: 'local' }, updated_at: '2026-11-24T11:50:00.000Z' })
+  assert.equal(isStaleTask(freshLocalPending, now), false)
+  assert.equal(laneOf(freshLocalPending, now), 'queued')
+
+  // Without now: only quiet && pending local task is stale
+  assert.equal(isStaleTask(task({ status: 'pending', origin: { kind: 'local' }, quiet: true })), true)
+  assert.equal(isStaleTask(task({ status: 'running', origin: { kind: 'local' }, quiet: true })), false)
+
+  // Non-local running task whose assigned agent is offline for >= 30 min -> stale
+  const offlineAgent = agent({ agent_id: 'win-box', online: false, status: 'offline' })
+  const onlineAgent = agent({ agent_id: 'mac-box', online: true, status: 'online' })
+  const orphaned = task({ status: 'running', assigned_to: 'win-box', last_activity_at: '2026-11-24T11:10:00.000Z' })
+  const healthy = task({ status: 'running', assigned_to: 'mac-box', last_activity_at: '2026-11-24T11:10:00.000Z' })
+  assert.equal(isStaleTask(orphaned, now, [offlineAgent, onlineAgent]), true)
+  assert.equal(laneOf(orphaned, now, [offlineAgent, onlineAgent]), 'stale')
+  assert.equal(isStaleTask(healthy, now, [offlineAgent, onlineAgent]), false)
+  assert.equal(laneOf(healthy, now, [offlineAgent, onlineAgent]), 'running')
+
+  // Finished, waiting_input, and suspended are never stale
+  assert.equal(isStaleTask(task({ status: 'completed', origin: { kind: 'local' }, quiet: true }), now), false)
+  assert.equal(isStaleTask(task({ status: 'waiting_input', origin: { kind: 'local' }, quiet: true }), now), false)
+  assert.equal(isStaleTask(suspByPhase, now, [offlineAgent]), false)
+})
+
+test('stageOf returns undefined for pending; cleanTaskNote suppresses raw tool noise and summarizes errors', () => {
+  assert.equal(stageOf(task({ status: 'pending', stage: 'step' })), undefined)
+  assert.equal(stageOf(task({ status: 'running', stage: 'step' })), 'step')
+
+  assert.equal(cleanTaskNote(task({ status: 'pending', message: '正在用 bash' })), undefined)
+  assert.equal(cleanTaskNote(task({ status: 'pending', message: '等待空闲 worker' })), '等待空闲 worker')
+  assert.equal(cleanTaskNote(task({ status: 'running', todos: { done: 2, total: 4, current: '运行测试' } })), '运行测试')
+  assert.equal(
+    cleanTaskNote(task({ status: 'failed', result: { status: 'failed', error: { message: '<!DOCTYPE html><title>520</title>', retryable: false }, output_count: 0 } })),
+    '模型网关 520（上游临时异常），可重试',
+  )
+})
+
+test('deviceOf, deviceFiltersOf, and taskTreeOf', () => {
+  assert.equal(deviceOf(task({ node: 'mac-studio', dsh_profile: 'web', agent: 'pool:code' })), 'mac-studio')
+  assert.equal(deviceOf(task({ dsh_profile: 'web', agent: 'pool:code' })), 'web')
+  assert.equal(deviceOf(task({ origin: { kind: 'local', executor: 'dsh-self/laptop/p1' }, agent: 'pool:code' })), 'laptop')
+
+  const filters = deviceFiltersOf(
+    [
+      task({ task_id: 't1', status: 'running', node: 'mac-studio' }),
+      task({ task_id: 't2', status: 'completed', node: 'mac-studio' }),
+      task({ task_id: 't3', status: 'pending', dsh_profile: 'win-pc' }),
+    ],
+    [
+      agent({ agent_id: 'a1', node: 'mac-studio', online: true, status: 'online' }),
+      agent({ agent_id: 'a2', dsh_profile: 'win-pc', online: false, status: 'offline' }),
+    ],
+  )
+  assert.deepEqual(filters, [
+    { key: 'mac-studio', label: 'mac-studio', online: true, active: 1, total: 2 },
+    { key: 'win-pc', label: 'win-pc', online: false, active: 1, total: 1 },
+  ])
+
+  const tree = taskTreeOf([
+    task({ task_id: 'p1', title: 'Parent' }),
+    task({ task_id: 'c1', title: 'Child 1', parent_task_id: 'p1' }),
+    task({ task_id: 'c2', title: 'Child 2', parent_task_id: 'p1' }),
+    task({ task_id: 'orphan', title: 'Orphan', parent_task_id: 'missing' }),
+  ])
+  assert.deepEqual(tree.roots.map(t => t.task_id), ['p1', 'orphan'])
+  assert.deepEqual((tree.childrenByParent.get('p1') ?? []).map(t => t.task_id), ['c1', 'c2'])
 })

@@ -41,12 +41,12 @@ import type { KeyboardEvent, ReactNode } from 'react'
 
 import { AGENT_STATUSES, TASK_STATUSES } from './contract.ts'
 import type { AgentStatus, AgentView, AgentsDoc, AnswerView, HistoryEvent, MetricRow, MetricsDoc, Overview, RequestView, RequestsDoc, SessionDoc, SessionEntry, TaskDetail, TaskDoc, TaskFilter, TaskRow, TaskStatus, TasksDoc, TimelineDoc } from './contract.ts'
-import { DESK_LANES, agentGroups, answerable, clearActionOf, durationParts, fallbackReason, fallbackTasks, laneOf, lanesOf, matchesQuery, needOf, needsYou, percentOf, registeredBy, retryable, selfWorkers, stageOf, timeline } from './desk.ts'
-import type { AgentGroup, Lane, SelfWorker } from './desk.ts'
-import { absolute, agentCounts, agentStatus, bytes, clock, percent, presence, relative, sortAgents, until } from './format.ts'
+import { DESK_LANES, agentGroups, answerable, cleanTaskNote, clearActionOf, deviceFiltersOf, deviceOf, durationParts, fallbackReason, fallbackTasks, isFinished, laneOf, lanesOf, matchesQuery, needOf, needsYou, percentOf, registeredBy, retryable, selfWorkers, stageOf, taskTreeOf, timeline } from './desk.ts'
+import type { AgentGroup, DeviceFilter, Lane, SelfWorker } from './desk.ts'
+import { absolute, activityFreshness, agentCounts, agentStatus, bytes, clock, duration as formatDuration, percent, presence, relative, sortAgents, summarizeError, todoProgressOf, until } from './format.ts'
 import { HubIcon } from './HubIcon.tsx'
 import type { Translate } from './locales.ts'
-import { SourceError, ackTask, answerTask, cancelTask, retryTask, fetchAgents, fetchMetrics, fetchOverview, fetchRequests, fetchSession, fetchTask, fetchTasks, fetchTimeline } from './source.ts'
+import { SourceError, ackTask, answerTask, batchTasks, cancelTask, fetchAgents, fetchMetrics, fetchOverview, fetchRequests, fetchSession, fetchTask, fetchTasks, fetchTimeline, releaseLeader, retryTask, takeoverLeader } from './source.ts'
 
 /** Auto-refresh period. */
 export const REFRESH_MS = 10_000
@@ -421,9 +421,9 @@ function useShown(target: { readonly current: Element | null }, enabled: boolean
 }
 
 /** The embedded form's foldable groups. */
-type Part = 'agents' | 'requests' | 'tasks' | 'fallback' | 'ended' | 'metrics'
+type Part = 'agents' | 'requests' | 'tasks' | 'fallback' | 'queued' | 'suspended' | 'ended' | 'metrics'
 
-const PARTS: readonly Part[] = ['agents', 'requests', 'tasks', 'fallback', 'ended', 'metrics']
+const PARTS: readonly Part[] = ['agents', 'requests', 'tasks', 'fallback', 'queued', 'suspended', 'ended', 'metrics']
 
 /** What the person folded or opened by hand; absent = the default. */
 type Folds = Readonly<Partial<Record<Part, boolean>>>
@@ -692,8 +692,232 @@ function originText(task: Pick<TaskRow, 'origin' | 'dsh_profile'>, t: Translate)
   return undefined
 }
 
+/** Leader status bar with takeover / release control. */
+function LeaderBar({ overview, t, onChanged }: {
+  readonly overview: Overview | undefined
+  readonly t: Translate
+  readonly onChanged: () => void
+}): ReactNode {
+  const [asking, setAsking] = useState(false)
+  const action = useAction(onChanged)
+  if (overview === undefined || (overview.leader === undefined && overview.self_role === undefined)) return null
+  const isLeader = overview.self_role === 'leader'
+  const selfName = overview.self_profile ?? overview.self_controller
+  const leaderOffline = overview.leader_online === false
+  const doTakeover = (): void => {
+    setAsking(false)
+    action.run(() => takeoverLeader('用户从调度台接管'), t('leader.takeover.done'))
+  }
+  const doRelease = (): void => {
+    action.run(() => releaseLeader(), t('leader.release.done'))
+  }
+  return (
+    <div className="dah-leader-bar" data-offline={leaderOffline ? 'true' : undefined}>
+      {present(overview.leader)
+        ? (
+          <span
+            className="dah-leader-pill"
+            data-online={typeof overview.leader_online === 'boolean' ? String(overview.leader_online) : undefined}
+          >
+            <span className="dah-dot" aria-hidden="true" />
+            <span>
+              {`${t('leader.label')}: ${overview.leader}`}
+              {typeof overview.leader_online === 'boolean'
+                ? `（${t(overview.leader_online ? 'leader.online' : 'leader.offline')}）`
+                : ''}
+            </span>
+          </span>
+        )
+        : null}
+      {present(selfName) || overview.self_role !== undefined
+        ? (
+          <span className="dah-leader-meta">
+            {present(overview.leader) ? '· ' : ''}
+            {`${t('leader.self')}${present(selfName) ? `: ${selfName}` : ''}`}
+            {overview.self_role !== undefined ? `（${t(`leader.role.${overview.self_role}`)}）` : ''}
+          </span>
+        )
+        : null}
+      <span className="dah-leader-actions">
+        {action.done !== undefined
+          ? <span className="dah-done">{action.done}</span>
+          : isLeader
+            ? (
+              <button type="button" className="dah-btn" data-size="sm" disabled={action.busy} onClick={doRelease}>
+                {action.busy ? t('leader.release.busy') : t('leader.release')}
+              </button>
+            )
+            : asking
+              ? (
+                <span className="dah-confirm">
+                  <span className="dah-muted">{t('leader.takeover.ask')}</span>
+                  <button type="button" className="dah-btn" data-size="sm" data-tone="primary" disabled={action.busy} onClick={doTakeover}>
+                    {action.busy ? t('leader.takeover.busy') : t('leader.takeover.confirm')}
+                  </button>
+                  <button type="button" className="dah-btn" data-size="sm" data-kind="plain" disabled={action.busy} onClick={() => { setAsking(false) }}>
+                    {t('waiting.cancel.keep')}
+                  </button>
+                </span>
+              )
+              : (
+                <button
+                  type="button" className="dah-btn" data-size="sm" data-tone={leaderOffline ? 'primary' : undefined} disabled={action.busy}
+                  onClick={() => { if (overview.leader_online === true) setAsking(true); else doTakeover() }}
+                >
+                  {action.busy ? t('leader.takeover.busy') : t('leader.takeover')}
+                </button>
+              )}
+        {action.error !== undefined ? <span className="dah-error-text">{actionError(action.error, t)}</span> : null}
+      </span>
+    </div>
+  )
+}
+
+/** Horizontal device filter pill strip above the search box. */
+function DeviceFilterBar({ devices, total, value, onChange, t }: {
+  readonly devices: readonly DeviceFilter[]
+  readonly total: number
+  readonly value: string
+  readonly onChange: (next: string) => void
+  readonly t: Translate
+}): ReactNode {
+  if (devices.length === 0) return null
+  return (
+    <div className="dah-devices" role="group" aria-label={t('device.filter')}>
+      <button
+        type="button" className="dah-device-pill" data-on={value === ''} aria-pressed={value === ''}
+        onClick={() => { onChange('') }}
+      >
+        <span>{t('device.all')}</span>
+        <span className="dah-device-count">{String(total)}</span>
+      </button>
+      {devices.map(dev => (
+        <button
+          key={dev.key} type="button" className="dah-device-pill" data-on={value === dev.key} aria-pressed={value === dev.key}
+          onClick={() => { onChange(value === dev.key ? '' : dev.key) }}
+        >
+          <span className="dah-dot" data-tone={dev.online ? 'online' : 'offline'} aria-hidden="true" />
+          <span>{dev.label}</span>
+          {dev.active > 0 ? <span className="dah-device-count">{String(dev.active)}</span> : null}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+/** Batch-cancel all stale tasks with a 2-click inline confirm and partial failure feedback. */
+function CleanupStale({ ids, t, onDone }: {
+  readonly ids: readonly string[]
+  readonly t: Translate
+  readonly onDone?: () => void
+}): ReactNode {
+  const [asking, setAsking] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [status, setStatus] = useState<{ readonly kind: 'done' | 'partial' | 'error'; readonly text: string } | undefined>(undefined)
+  const alive = useRef(true)
+  useEffect(() => () => { alive.current = false }, [])
+  if (ids.length === 0) return null
+  const run = (): void => {
+    setBusy(true)
+    setStatus(undefined)
+    batchTasks('cancel', ids, '调度台一键清理死任务').then((result) => {
+      if (!alive.current) return
+      setBusy(false)
+      setAsking(false)
+      if (result.failed.length === 0) {
+        setStatus({ kind: 'done', text: t('stale.cleanup.done', { ok: result.ok.length }) })
+      } else {
+        const firstReason = result.failed[0]?.message
+        const base = t('stale.cleanup.partial', { ok: result.ok.length, failed: result.failed.length })
+        setStatus({ kind: 'partial', text: present(firstReason) ? `${base}（${firstReason}）` : base })
+      }
+      if (result.ok.length > 0) onDone?.()
+    }, (failure: unknown) => {
+      if (!alive.current) return
+      setBusy(false)
+      setAsking(false)
+      setStatus({ kind: 'error', text: actionError(failure, t) })
+    })
+  }
+  return (
+    <span className="dah-confirm">
+      {asking
+        ? (
+          <>
+            <span className="dah-muted">{t('stale.cleanup.ask', { n: ids.length })}</span>
+            <button type="button" className="dah-btn" data-size="sm" data-tone="danger" disabled={busy} onClick={run}>
+              {busy ? t('stale.cleanup.busy') : t('stale.cleanup.confirm')}
+            </button>
+            <button type="button" className="dah-btn" data-size="sm" data-kind="plain" disabled={busy} onClick={() => { setAsking(false) }}>
+              {t('waiting.cancel.keep')}
+            </button>
+          </>
+        )
+        : (
+          <button
+            type="button" className="dah-btn" data-size="sm" data-tone="danger" disabled={busy}
+            title={t('stale.cleanup.hint', { n: ids.length })} onClick={() => { setAsking(true) }}
+          >
+            {busy ? t('stale.cleanup.busy') : t('stale.cleanup')}
+          </button>
+        )}
+      {status !== undefined
+        ? <span className={status.kind === 'done' ? 'dah-done' : 'dah-error-text'}>{status.text}</span>
+        : null}
+    </span>
+  )
+}
+
+/** Inline quick Cancel & Retry actions on a stale task row. */
+function StaleQuickActions({ task, t, onDone }: {
+  readonly task: Pick<TaskRow, 'task_id' | 'status'>
+  readonly t: Translate
+  readonly onDone: () => void
+}): ReactNode {
+  const cancelAct = useAction(onDone)
+  const retryAct = useAction(onDone)
+  const busy = cancelAct.busy || retryAct.busy
+  if (cancelAct.done !== undefined) return <span className="dah-done">{cancelAct.done}</span>
+  if (retryAct.done !== undefined) return <span className="dah-done">{retryAct.done}</span>
+  return (
+    <>
+      <button
+        type="button" className="dah-btn" data-size="sm" data-tone="danger" disabled={busy} title={t('act.cancel.hint')}
+        onClick={(event) => { event.stopPropagation(); cancelAct.run(() => cancelTask(task.task_id), t('act.cancel.done')) }}
+      >
+        {cancelAct.busy ? t('act.cancel.busy') : t('act.cancel')}
+      </button>
+      <button
+        type="button" className="dah-btn" data-size="sm" disabled={busy} title={t('act.retry.hint')}
+        onClick={(event) => {
+          event.stopPropagation()
+          retryAct.run(async () => {
+            if (!isFinished(task)) await cancelTask(task.task_id)
+            await retryTask(task.task_id)
+          }, t('act.retry.done'))
+        }}
+      >
+        {retryAct.busy ? t('act.retry.busy') : t('act.retry')}
+      </button>
+      {cancelAct.error !== undefined ? <span className="dah-error-text">{actionError(cancelAct.error, t)}</span> : null}
+      {retryAct.error !== undefined ? <span className="dah-error-text">{actionError(retryAct.error, t)}</span> : null}
+    </>
+  )
+}
+
+/** Check whether any descendant of `parentId` matches `targetId`. */
+function hasDescendant(parentId: string, targetId: string | undefined, childrenByParent: ReadonlyMap<string, readonly TaskRow[]> | undefined, depth = 0): boolean {
+  if (targetId === undefined || childrenByParent === undefined || depth > 4) return false
+  const kids = childrenByParent.get(parentId)
+  if (kids === undefined) return false
+  for (const kid of kids) {
+    if (kid.task_id === targetId || hasDescendant(kid.task_id, targetId, childrenByParent, depth + 1)) return true
+  }
+  return false
+}
+
 /** One task row of the 调度台; opens its detail right under itself. */
-function TaskItem({ task, on, detail, now, t, onToggle, onChanged }: {
+function TaskItem({ task, on, detail, now, t, onToggle, onChanged, lane, agents, childrenByParent, selected, depth = 0 }: {
   readonly task: TaskRow
   readonly on: boolean
   readonly detail: ReactNode
@@ -701,22 +925,46 @@ function TaskItem({ task, on, detail, now, t, onToggle, onChanged }: {
   readonly t: Translate
   readonly onToggle: (id: string) => void
   readonly onChanged?: () => void
+  readonly lane?: Lane
+  readonly agents?: readonly AgentView[]
+  readonly childrenByParent?: ReadonlyMap<string, readonly TaskRow[]>
+  readonly selected?: string
+  readonly depth?: number
 }): ReactNode {
-  const progress = percent(task.progress)
-  const stage = stageOf(task)
+  const effectiveLane = lane ?? laneOf(task, now, agents)
+  const device = deviceOf(task)
+  const todo = todoProgressOf(task)
+  const isActive = task.status === 'running' || task.status === 'accepted'
+  const barWidth = todo !== undefined ? `${String(todo.percent)}%` : percent(task.progress)
+  const progressLabel = todo !== undefined ? `${todo.ratio} · ${String(todo.percent)}%` : percent(task.progress)
+  const stage = effectiveLane === 'stale' || effectiveLane === 'suspended' ? undefined : stageOf(task)
   const holder = task.origin?.kind === 'local'
     ? task.origin.executor ?? task.assigned_to ?? task.agent
     : task.assigned_to !== undefined && task.assigned_to !== task.agent ? `${task.agent} → ${task.assigned_to}` : task.agent
+  const showFresh = effectiveLane === 'running' || effectiveLane === 'claimed' || effectiveLane === 'stale'
+  const fresh = showFresh ? activityFreshness(task, now) : undefined
+  const freshText = fresh !== undefined && fresh.iso !== undefined && fresh.ageMs !== undefined
+    ? (fresh.tone === 'fresh'
+      ? t('fresh.active', { time: relative(fresh.iso, t, now) })
+      : fresh.tone === 'quiet'
+        ? t('fresh.quiet', { time: formatDuration(fresh.iso, t, now) })
+        : t('fresh.stale', { time: formatDuration(fresh.iso, t, now) }))
+    : undefined
   const meta = [
-    holder,
+    holder !== device ? holder : undefined,
     originText(task, t),
     task.priority === 'normal' ? undefined : t(`priority.${task.priority}`),
     task.attempts > 1 ? t('embed.attempts', { n: task.attempts }) : undefined,
-    relative(task.updated_at ?? task.created_at, t, now),
+    freshText === undefined ? relative(task.updated_at ?? task.created_at, t, now) : undefined,
   ].filter(present)
-  const note = task.result === undefined
-    ? task.message
-    : [task.result.error?.code, task.result.needs_input ?? task.result.summary].filter(present).join(' ')
+  const note = cleanTaskNote(task, now, agents)
+  const outputCount = task.status === 'completed' ? (task.result?.output_count ?? 0) : 0
+  const children = depth < 4 ? (childrenByParent?.get(task.task_id) ?? []) : []
+  const selectedInChildren = hasDescendant(task.task_id, selected, childrenByParent)
+  const [childrenOpen, setChildrenOpen] = useState(false)
+  const showChildren = childrenOpen || selectedInChildren
+  const doneChildren = children.filter(child => child.status === 'completed').length
+
   return (
     <li className="dah-item" data-on={on}>
       <div
@@ -725,34 +973,82 @@ function TaskItem({ task, on, detail, now, t, onToggle, onChanged }: {
       >
         <div className="dah-item-top">
           <span className="dah-item-title" title={`${task.title}\n${task.task_id}`}>{task.title}</span>
-          {stage !== undefined
-            ? <span className="dah-badge" data-tone={stage === 'needs_input' || stage === 'blocked' ? 'pending' : task.status}>{t(`stage.${stage}`)}</span>
-            : <span className="dah-badge" data-tone={task.status}>{statusLabel(task.status, t)}</span>}
+          {present(device) ? <span className="dah-device-tag" title={device}>{device}</span> : null}
+          {effectiveLane === 'stale'
+            ? <span className="dah-badge" data-tone="stale">{t('lane.stale')}</span>
+            : effectiveLane === 'suspended'
+              ? <span className="dah-badge" data-tone="suspended">{t('lane.suspended')}</span>
+              : stage !== undefined
+                ? <span className="dah-badge" data-tone={stage === 'needs_input' || stage === 'blocked' ? 'pending' : task.status}>{t(`stage.${stage}`)}</span>
+                : <span className="dah-badge" data-tone={task.status}>{statusLabel(task.status, t)}</span>}
         </div>
-        <span className="dah-item-meta" title={absolute(task.created_at)}>{meta.join(' · ')}</span>
-        {progress !== undefined && (task.status === 'running' || task.status === 'accepted')
-          ? <span className="dah-bar" title={progress}><i style={{ width: progress }} /></span>
+        <span className="dah-item-meta" title={absolute(task.created_at)}>
+          {meta.join(' · ')}
+          {freshText !== undefined && fresh !== undefined
+            ? (
+              <>
+                {meta.length > 0 ? ' · ' : ''}
+                <span className="dah-fresh" data-tone={fresh.tone}>{freshText}</span>
+              </>
+            )
+            : null}
+        </span>
+        {barWidth !== undefined && isActive && effectiveLane !== 'stale'
+          ? (
+            <div className="dah-progress-row" title={progressLabel}>
+              <span className="dah-bar"><i style={{ width: barWidth }} /></span>
+              <span className="dah-progress-text">{progressLabel}</span>
+            </div>
+          )
           : null}
         {present(note)
-          ? <span className="dah-item-note" data-tone={task.result?.error !== undefined ? 'failed' : undefined} title={note}>{note}</span>
+          ? <span className="dah-item-note" data-tone={task.result?.error !== undefined || task.status === 'failed' || task.status === 'dead' ? 'failed' : undefined} title={note}>{note}</span>
           : null}
-        {task.quiet === true ? <span className="dah-item-note" data-tone="quiet">{t('task.quiet')}</span> : null}
+        {outputCount > 0 ? <span className="dah-out-pill">{t('task.outputs', { n: outputCount })}</span> : null}
+        {task.quiet === true && effectiveLane !== 'stale' ? <span className="dah-item-note" data-tone="quiet">{t('task.quiet')}</span> : null}
+        {children.length > 0
+          ? (
+            <button
+              type="button" className="dah-child-summary" aria-expanded={showChildren}
+              onClick={(event) => { event.stopPropagation(); setChildrenOpen(value => !value) }}
+            >
+              <Caret />
+              <span>{t('task.children', { done: doneChildren, total: children.length })}</span>
+            </button>
+          )
+          : null}
       </div>
-      {onChanged !== undefined && laneOf(task) === 'waiting'
+      {onChanged !== undefined && effectiveLane === 'stale'
+        ? <div className="dah-item-actions"><StaleQuickActions task={task} t={t} onDone={onChanged} /></div>
+        : null}
+      {onChanged !== undefined && effectiveLane === 'waiting'
         ? <div className="dah-item-actions"><ClearWaiting task={task} t={t} onDone={onChanged} /></div>
         : null}
       {on ? detail : null}
+      {children.length > 0 && showChildren
+        ? (
+          <ul className="dah-children">
+            {children.map(child => (
+              <TaskItem
+                key={child.task_id} task={child} on={selected === child.task_id} detail={detail} now={now} t={t}
+                onToggle={onToggle} onChanged={onChanged} agents={agents} childrenByParent={childrenByParent}
+                selected={selected} depth={depth + 1}
+              />
+            ))}
+          </ul>
+        )
+        : null}
     </li>
   )
 }
 
 /**
- * The 调度台's task list: five lanes (排队 → 已领取 → 进行中 → 等你回复 → 已结束),
- * empty lanes left out; 已结束 folds. A task that is not in the list (opened from
- * an agent's chip) shows its detail on top.
+ * The 调度台's task list: lanes (进行中 / 已领取 / 疑似卡死 / 排队 / 已挂起 / 已结束),
+ * nested subtasks under their parent, stale batch cleanup, foldable queued/suspended/ended.
  */
-function EmbeddedTasks({ tasks, loaded, history, query, selected, elsewhere, detail, endedOpen, onEnded, now, t, onToggle, onChanged }: {
+function EmbeddedTasks({ tasks, agents, loaded, history, query, selected, elsewhere, detail, queuedOpen, onQueued, suspendedOpen, onSuspended, endedOpen, onEnded, now, t, onToggle, onChanged }: {
   readonly tasks: readonly TaskRow[]
+  readonly agents: readonly AgentView[]
   readonly loaded: boolean
   readonly history: boolean
   /** What the search box holds; tasks are already filtered by it. */
@@ -761,6 +1057,10 @@ function EmbeddedTasks({ tasks, loaded, history, query, selected, elsewhere, det
   /** The selected task's detail already shows elsewhere (in 需要你处理). */
   readonly elsewhere: boolean
   readonly detail: ReactNode
+  readonly queuedOpen: boolean | undefined
+  readonly onQueued: (next: boolean) => void
+  readonly suspendedOpen: boolean
+  readonly onSuspended: () => void
   readonly endedOpen: boolean
   readonly onEnded: () => void
   readonly now: number
@@ -771,10 +1071,14 @@ function EmbeddedTasks({ tasks, loaded, history, query, selected, elsewhere, det
 }): ReactNode {
   // What needs the user is listed on top (NeedSection), so it is left out of the lanes.
   const rest = useMemo(() => (history ? tasks : tasks.filter(task => needOf(task) === undefined)), [tasks, history])
-  const lanes = useMemo(() => lanesOf(rest), [rest])
+  const { roots, childrenByParent } = useMemo(() => taskTreeOf(rest), [rest])
+  const lanes = useMemo(() => lanesOf(roots, now, agents), [roots, now, agents])
   const orphan = selected !== undefined && !elsewhere && !rest.some(task => task.task_id === selected)
-  const item = (task: TaskRow): ReactNode => (
-    <TaskItem key={task.task_id} task={task} on={selected === task.task_id} detail={detail} now={now} t={t} onToggle={onToggle} onChanged={onChanged} />
+  const item = (task: TaskRow, lane?: Lane): ReactNode => (
+    <TaskItem
+      key={task.task_id} task={task} on={selected === task.task_id} detail={detail} now={now} t={t}
+      onToggle={onToggle} onChanged={onChanged} lane={lane} agents={agents} childrenByParent={childrenByParent} selected={selected}
+    />
   )
   if (history) {
     return (
@@ -783,34 +1087,58 @@ function EmbeddedTasks({ tasks, loaded, history, query, selected, elsewhere, det
         <p className="dah-note">{t('history.note')}</p>
         {tasks.length === 0
           ? (loaded ? <Empty>{query.trim() !== '' ? t('search.none', { q: query.trim() }) : t('history.empty')}</Empty> : null)
-          : <ul className="dah-list">{tasks.map(item)}</ul>}
+          : <ul className="dah-list">{roots.map(task => item(task))}</ul>}
       </>
     )
   }
+  const hasActive = lanes.running.length + lanes.claimed.length > 0
+  const searching = query.trim() !== ''
+  const isQueuedOpen = searching || (queuedOpen ?? !hasActive)
+  const isSuspendedOpen = searching || suspendedOpen
+  const isEndedOpen = searching || endedOpen
   return (
     <>
       {orphan ? detail : null}
-      {tasks.length === 0 && loaded ? <Empty>{query.trim() !== '' ? t('search.none', { q: query.trim() }) : t('empty.tasks')}</Empty> : null}
+      {tasks.length === 0 && loaded ? <Empty>{searching ? t('search.none', { q: query.trim() }) : t('empty.tasks')}</Empty> : null}
       {DESK_LANES.filter(lane => lanes[lane].length > 0).map((lane: Lane) => {
         const rows = lanes[lane]
-        const folded = lane === 'ended' && !endedOpen
+        const foldable = lane === 'queued' || lane === 'suspended' || lane === 'ended'
+        const folded = lane === 'queued' ? !isQueuedOpen : lane === 'suspended' ? !isSuspendedOpen : lane === 'ended' ? !isEndedOpen : false
+        const toggleLane = (): void => {
+          if (lane === 'queued') onQueued(!isQueuedOpen)
+          else if (lane === 'suspended') onSuspended()
+          else if (lane === 'ended') onEnded()
+        }
+        const oldestQueued = lane === 'queued' ? rows[0]?.created_at : undefined
+        const hint = lane === 'ended' ? t('lane.ended.hint') : lane === 'suspended' ? t('lane.suspended.hint') : lane === 'stale' ? t('lane.stale.hint') : undefined
         return (
           <div key={lane} className="dah-sub" data-lane={lane}>
-            {lane === 'ended'
+            {foldable
               ? (
-                <button type="button" className="dah-sub-head" data-button="true" aria-expanded={!folded} title={t('lane.ended.hint')} onClick={onEnded}>
+                <button type="button" className="dah-sub-head" data-button="true" aria-expanded={!folded} title={hint} onClick={toggleLane}>
                   <Caret />
                   {t(`lane.${lane}`)}
                   <span className="dah-count">{String(rows.length)}</span>
+                  {oldestQueued !== undefined
+                    ? <span className="dah-lane-meta">{t('lane.queued.oldest', { time: formatDuration(oldestQueued, t, now) })}</span>
+                    : null}
                 </button>
               )
               : (
-                <div className="dah-sub-head">
+                <div className="dah-sub-head" title={hint}>
                   {t(`lane.${lane}`)}
                   <span className="dah-count">{String(rows.length)}</span>
+                  {lane === 'stale'
+                    ? (
+                      <>
+                        <span className="dah-spacer" />
+                        <CleanupStale ids={rows.map(row => row.task_id)} t={t} onDone={onChanged} />
+                      </>
+                    )
+                    : null}
                 </div>
               )}
-            {folded ? null : <ul className="dah-list">{rows.map(item)}</ul>}
+            {folded ? null : <ul className="dah-list">{rows.map(row => item(row, lane))}</ul>}
           </div>
         )
       })}
@@ -874,11 +1202,13 @@ function NeedItem({ task, on, detail, now, t, onToggle, onChanged }: {
   readonly onChanged: () => void
 }): ReactNode {
   const kind = needOf(task) ?? 'failed'
+  const device = deviceOf(task)
   const holder = task.origin?.kind === 'local' ? task.origin.executor ?? task.assigned_to ?? task.agent : task.assigned_to ?? task.agent
-  const meta = [holder, originText(task, t), task.attempts > 1 ? t('embed.attempts', { n: task.attempts }) : undefined, relative(task.updated_at ?? task.created_at, t, now)].filter(present)
+  const meta = [holder !== device ? holder : undefined, originText(task, t), task.attempts > 1 ? t('embed.attempts', { n: task.attempts }) : undefined, relative(task.updated_at ?? task.created_at, t, now)].filter(present)
+  const errSummary = kind === 'failed' ? summarizeError(task.result?.error, task.result?.summary ?? task.message) : undefined
   const note = kind === 'answer'
     ? task.question?.text ?? task.result?.needs_input ?? task.message
-    : [task.result?.error?.code, task.result?.error?.message ?? task.result?.summary ?? task.message].filter(present).join(' · ')
+    : errSummary?.text
   const badge = kind === 'answer' ? t('need.answer') : task.status === 'dead' ? t('need.dead') : t('need.failed')
   const canAnswer = kind === 'answer' && answerable(task)
   return (
@@ -886,6 +1216,8 @@ function NeedItem({ task, on, detail, now, t, onToggle, onChanged }: {
       <div className="dah-item-row">
         <div className="dah-item-top">
           <span className="dah-item-title" title={`${task.title}\n${task.task_id}`}>{task.title}</span>
+          {present(device) ? <span className="dah-device-tag" title={device}>{device}</span> : null}
+          {errSummary?.retryable === true ? <span className="dah-retry-tag">{t('task.retryable')}</span> : null}
           <span className="dah-badge" data-tone={kind === 'answer' ? 'pending' : 'failed'}>{badge}</span>
         </div>
         <span className="dah-item-meta" title={absolute(task.created_at)}>{meta.join(' · ')}</span>
@@ -1574,12 +1906,26 @@ function TaskDetailView({ detail, t, now, onClose, onTask, onChanged }: {
                   <div className="dah-result">
                     <div><span className="dah-badge" data-tone={result.status === 'completed' ? 'completed' : result.status === 'partial' ? 'waiting' : 'failed'}>{result.status}</span></div>
                     {result.error !== undefined
-                      ? (
-                        <div className="dah-error-text">
-                          {`${t('detail.error')}: ${result.error.code ?? ''}${result.error.message !== undefined && result.error.message !== '' ? ` — ${result.error.message}` : ''}`}
-                          {result.error.retryable ? ` (${t('detail.retryable')})` : ''}
-                        </div>
-                      )
+                      ? (() => {
+                        const errSummary = summarizeError(result.error, result.summary)
+                        const rawDetail = `${result.error.code ?? ''}${result.error.message !== undefined && result.error.message !== '' ? `${result.error.code ? ' — ' : ''}${result.error.message}` : ''}`
+                        return (
+                          <>
+                            <div className="dah-error-text">
+                              {`${t('detail.error')}: ${errSummary.text !== '' ? errSummary.text : rawDetail}`}
+                              {errSummary.retryable || result.error.retryable ? ` (${t('detail.retryable')})` : ''}
+                            </div>
+                            {errSummary.hasRaw && present(rawDetail)
+                              ? (
+                                <div className="dah-block">
+                                  <h5 className="dah-block-title">{t('detail.error.raw')}</h5>
+                                  <pre className="dah-pre">{rawDetail}</pre>
+                                </div>
+                              )
+                              : null}
+                          </>
+                        )
+                      })()
                       : null}
                     {result.summary !== undefined && result.summary !== '' ? <pre className="dah-pre">{result.summary}</pre> : null}
                     {result.needs_input !== undefined && result.needs_input !== ''
@@ -1745,6 +2091,7 @@ export function AgentHubPage({ t, embedded = false, onOverview }: AgentHubPagePr
   const [auto, setAuto] = useState(true)
   const [selected, setSelected] = useState<string | undefined>(undefined)
   const [query, setQuery] = useState('')
+  const [device, setDevice] = useState('')
   const needRef = useRef<HTMLElement | null>(null)
   const rootRef = useRef<HTMLDivElement | null>(null)
   const shown = useShown(rootRef, embedded)
@@ -1770,7 +2117,13 @@ export function AgentHubPage({ t, embedded = false, onOverview }: AgentHubPagePr
   const otherStates = countsText(statCounts.counts, t, status => status !== 'online' && statCounts.counts[status] > 0)
   const pendingRequests = overview?.pending_requests ?? 0
   const allTasks: readonly TaskRow[] = board.tasks.data?.tasks ?? []
-  const tasks: readonly TaskRow[] = useMemo(() => (query.trim() === '' ? allTasks : allTasks.filter(task => matchesQuery(task, query))), [allTasks, query])
+  const deviceFilters = useMemo(() => deviceFiltersOf(allTasks, agents, now), [allTasks, agents, now])
+  const tasks: readonly TaskRow[] = useMemo(() => {
+    let list = allTasks
+    if (device !== '') list = list.filter(task => deviceOf(task) === device)
+    if (query.trim() !== '') list = list.filter(task => matchesQuery(task, query))
+    return list
+  }, [allTasks, device, query])
 
   const agentOptions = useMemo(() => {
     const set = new Set<string>()
@@ -1874,7 +2227,7 @@ export function AgentHubPage({ t, embedded = false, onOverview }: AgentHubPagePr
   )
 
   if (embedded) {
-    const isOpen = (part: Part): boolean => folds[part] ?? (part === 'ended' || part === 'metrics' ? false : part !== 'requests' || pendingRequests > 0 || requestStatus !== 'pending')
+    const isOpen = (part: Part): boolean => folds[part] ?? (part === 'ended' || part === 'suspended' || part === 'metrics' ? false : part !== 'requests' || pendingRequests > 0 || requestStatus !== 'pending')
     const flip = (part: Part): void => {
       const next = !isOpen(part)
       setFolds(previous => ({ ...previous, [part]: next }))
@@ -1883,8 +2236,8 @@ export function AgentHubPage({ t, embedded = false, onOverview }: AgentHubPagePr
     // Counts come from the whole list, not the searched one: the cells say how things stand.
     const need = inHistory ? [] : needsYou(allTasks)
     const needShown = inHistory ? [] : needsYou(tasks)
-    const moving = allTasks.filter(task => { const lane = laneOf(task); return lane === 'running' || lane === 'claimed' }).length
-    const queued = allTasks.filter(task => laneOf(task) === 'queued').length
+    const moving = allTasks.filter(task => { const lane = laneOf(task, now, agents); return lane === 'running' || lane === 'claimed' }).length
+    const queued = allTasks.filter(task => laneOf(task, now, agents) === 'queued').length
     const fallback = inHistory ? [] : fallbackTasks(tasks)
     const requestCount = board.requests.data === undefined ? '' : String(board.requests.data.requests.length)
     const loadedTasks = board.tasks.data !== undefined
@@ -1959,6 +2312,7 @@ export function AgentHubPage({ t, embedded = false, onOverview }: AgentHubPagePr
               {board.refreshing ? t('refreshing') : t('refresh')}
             </button>
           </div>
+          <LeaderBar overview={overview} t={t} onChanged={refresh} />
           {nothing
             ? (board.first || board.lastError === undefined ? <Empty>{t('loading')}</Empty> : failedAlert)
             : (
@@ -1978,11 +2332,15 @@ export function AgentHubPage({ t, embedded = false, onOverview }: AgentHubPagePr
                   count={loadedTasks ? String(inHistory ? tasks.length : tasks.length - needShown.length) : ''}
                   open={isOpen('tasks')} onToggle={() => { flip('tasks') }} tools={taskTools}
                 >
+                  <DeviceFilterBar devices={deviceFilters} total={allTasks.length} value={device} onChange={setDevice} t={t} />
                   <SearchBox value={query} onChange={setQuery} found={loadedTasks ? tasks.length : undefined} t={t} />
                   <SectionError error={board.tasks.error} t={t} />
                   <EmbeddedTasks
-                    tasks={tasks} loaded={loadedTasks} history={inHistory} query={query}
-                    selected={selected} elsewhere={selectedInNeed} detail={detailNode} endedOpen={isOpen('ended') || query.trim() !== ''} onEnded={() => { flip('ended') }}
+                    tasks={tasks} agents={agents} loaded={loadedTasks} history={inHistory} query={query}
+                    selected={selected} elsewhere={selectedInNeed} detail={detailNode}
+                    queuedOpen={folds.queued} onQueued={(next) => { setFolds(previous => ({ ...previous, queued: next })) }}
+                    suspendedOpen={isOpen('suspended')} onSuspended={() => { flip('suspended') }}
+                    endedOpen={isOpen('ended')} onEnded={() => { flip('ended') }}
                     now={now} t={t} onToggle={toggleTask} onChanged={refresh}
                   />
                 </EmbeddedFold>
@@ -2065,6 +2423,8 @@ export function AgentHubPage({ t, embedded = false, onOverview }: AgentHubPagePr
     <div className="dah-page">
       <div className="dah-inner">
         {header}
+
+        <LeaderBar overview={overview} t={t} onChanged={() => { load(true) }} />
 
         {staleAlert}
 
@@ -2149,14 +2509,18 @@ export function AgentHubPage({ t, embedded = false, onOverview }: AgentHubPagePr
                           <td className="dah-num">{String(task.attempts)}</td>
                           <td className="dah-nowrap" title={absolute(task.created_at)}>{relative(task.created_at, t, now)}</td>
                           <td>
-                            {task.result === undefined
-                              ? <span className="dah-muted dah-clip" title={task.message}>{task.message ?? t('value.none')}</span>
-                              : (
-                                <span className="dah-clip" title={task.result.summary}>
-                                  {task.result.error !== undefined ? <span className="dah-error-text">{`${task.result.error.code ?? ''} `}</span> : null}
-                                  {task.result.summary !== undefined && task.result.summary !== '' ? task.result.summary : t('value.none')}
-                                </span>
-                              )}
+                            {(() => {
+                              if (task.result?.error !== undefined || task.status === 'failed' || task.status === 'dead') {
+                                const errSummary = summarizeError(task.result?.error, task.result?.summary ?? task.message)
+                                return (
+                                  <span className="dah-clip dah-error-text" title={errSummary.text}>
+                                    {errSummary.text !== '' ? errSummary.text : t('value.none')}
+                                  </span>
+                                )
+                              }
+                              const note = cleanTaskNote(task, now, agents)
+                              return <span className={task.result === undefined ? 'dah-muted dah-clip' : 'dah-clip'} title={note}>{note ?? t('value.none')}</span>
+                            })()}
                           </td>
                         </tr>
                       )

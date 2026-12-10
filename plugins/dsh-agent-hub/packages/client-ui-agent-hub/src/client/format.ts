@@ -3,7 +3,7 @@
  */
 
 import { AGENT_STATUSES } from './contract.ts'
-import type { AgentStatus, AgentView } from './contract.ts'
+import type { AgentStatus, AgentView, ResultError, TaskRow } from './contract.ts'
 import type { Translate } from './locales.ts'
 
 /** Milliseconds since an ISO time, or `undefined` when it does not parse. */
@@ -151,4 +151,142 @@ export function bytes(value: number | undefined): string {
   if (value < 1024) return `${String(value)} B`
   if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`
   return `${(value / 1024 / 1024).toFixed(1)} MB`
+}
+
+/** Human-readable error classification for task rows and NeedItem. */
+export interface ErrorSummary {
+  readonly text: string
+  readonly retryable: boolean
+  readonly hasRaw: boolean
+}
+
+const GATEWAY_STATUS_RE = /\b(520|521|522|524|502|503|504)\b/
+const GATEWAY_HINT_RE = /<!doctype\s+html|<html\b|cloudflare|\bstatus\s*(?:520|521|522|524|502|503|504)\b|\bhttp\s*(?:520|521|522|524|502|503|504)\b|\b(?:520|521|522|524|502|503|504)\s*[:：-]?\s*(?:bad gateway|service unavailable|gateway|web server|origin|cloudflare|error)|bad gateway|gateway time-?out|web server is returning an unknown error/i
+const RATE_LIMIT_RE = /\b429\b|rate[\s_-]*limit|too many requests/i
+const AUTH_ERROR_RE = /\b401\b|\b403\b|\bunauthorized\b|\boauth\b|\bapi[\s_-]*key\b/i
+const TIMEOUT_RE = /\bEXEC_TIMEOUT\b|\bETIMEDOUT\b|\btimeout\b|\btimed\s*out\b/i
+const NETWORK_RE = /\bECONNREFUSED\b|\bENOTFOUND\b|\bECONNRESET\b|\bproxy\b|socket hang up|fetch failed/i
+const WORKSPACE_RE = /\bWORKSPACE_MISSING\b/i
+
+/** Strip HTML tags, collapse whitespace, take first non-empty line capped at 140 chars. */
+function cleanFallbackLine(input: string): string {
+  const withoutBlocks = input.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+  const stripped = withoutBlocks.replace(/<[^>]+>/g, ' ')
+  const lines = stripped.split(/\r?\n/).map(line => line.replace(/\s+/g, ' ').trim()).filter(line => line !== '')
+  const first = lines[0] ?? ''
+  if (first.length <= 140) return first
+  return `${first.slice(0, 139)}…`
+}
+
+/**
+ * Produce a concise, user-readable summary of a task error without raw HTML or
+ * stack-trace noise. Uses `error.summary` when provided by the hub, otherwise
+ * classifies common gateway, rate-limit, auth, timeout, network, and workspace errors.
+ */
+export function summarizeError(error?: ResultError, fallback?: string): ErrorSummary {
+  const rawMessage = typeof error?.message === 'string' && error.message.trim() !== '' ? error.message.trim() : ''
+  const rawFallback = typeof fallback === 'string' && fallback.trim() !== '' ? fallback.trim() : ''
+  const raw = rawMessage !== '' ? rawMessage : rawFallback
+  const code = typeof error?.code === 'string' && error.code.trim() !== '' ? error.code.trim() : ''
+
+  if (typeof error?.summary === 'string' && error.summary.trim() !== '') {
+    const text = error.summary.trim()
+    return { text, retryable: error.retryable, hasRaw: raw !== '' && raw !== text }
+  }
+
+  const combined = [code, rawMessage, rawFallback].filter(part => part !== '').join(' ')
+  if (combined === '') {
+    return { text: '', retryable: error?.retryable ?? false, hasRaw: false }
+  }
+
+  if (GATEWAY_HINT_RE.test(combined)) {
+    const match = GATEWAY_STATUS_RE.exec(combined)
+    const status = match?.[1] ?? '520'
+    return { text: `模型网关 ${status}（上游临时异常），可重试`, retryable: true, hasRaw: true }
+  }
+  if (RATE_LIMIT_RE.test(combined)) {
+    return { text: '触发限流（429），稍后可重试', retryable: true, hasRaw: raw !== '' }
+  }
+  if (AUTH_ERROR_RE.test(combined)) {
+    return { text: '鉴权失败（需检查令牌或登录状态）', retryable: false, hasRaw: raw !== '' }
+  }
+  if (TIMEOUT_RE.test(combined)) {
+    return { text: '执行超时，可重试或调大时限', retryable: true, hasRaw: raw !== '' }
+  }
+  if (NETWORK_RE.test(combined)) {
+    return { text: '网络连接失败，可重试', retryable: true, hasRaw: raw !== '' }
+  }
+  if (WORKSPACE_RE.test(combined)) {
+    return { text: '工作区未配置或路径不存在', retryable: false, hasRaw: raw !== '' }
+  }
+
+  const cleaned = cleanFallbackLine(raw !== '' ? raw : code)
+  return {
+    text: cleaned,
+    retryable: error?.retryable ?? false,
+    hasRaw: raw !== '' && raw !== cleaned,
+  }
+}
+
+/** Activity freshness of an active task: fresh (<10m), quiet (10..20m), or stale (>=20m). */
+export interface ActivityFreshness {
+  readonly iso?: string
+  readonly ageMs?: number
+  readonly tone: 'fresh' | 'quiet' | 'stale'
+}
+
+export function activityFreshness(
+  task: Partial<Pick<TaskRow, 'last_activity_at' | 'session_updated_at' | 'updated_at' | 'created_at'>>,
+  now: number = Date.now(),
+): ActivityFreshness {
+  const iso = task.last_activity_at ?? task.session_updated_at ?? task.updated_at ?? task.created_at
+  const ms = ageMs(iso, now)
+  if (ms === undefined) return { iso, ageMs: undefined, tone: 'fresh' }
+  const tone: ActivityFreshness['tone'] = ms < 10 * 60_000 ? 'fresh' : ms < 20 * 60_000 ? 'quiet' : 'stale'
+  return { iso, ageMs: ms, tone }
+}
+
+/** Parsed todo progress of a task, from structured `task.todos` or a leading `[done/total]` / `done/total ` prefix in `task.message`. */
+export interface TodoProgress {
+  readonly done: number
+  readonly total: number
+  readonly current?: string
+  readonly ratio: string
+  readonly percent: number
+}
+
+const TODO_MSG_RE = /^\s*(?:\[(\d+)\s*\/\s*(\d+)\]|(\d+)\s*\/\s*(\d+)(?=\s|$))(?:\s*[:：·—–-]?\s*(.*))?$/s
+
+export function todoProgressOf(task: Partial<Pick<TaskRow, 'todos' | 'message'>>): TodoProgress | undefined {
+  const structured = task.todos
+  if (structured !== undefined && typeof structured.total === 'number' && Number.isFinite(structured.total) && structured.total > 0) {
+    const total = Math.floor(structured.total)
+    const rawDone = typeof structured.done === 'number' && Number.isFinite(structured.done) ? Math.floor(structured.done) : 0
+    const done = Math.max(0, Math.min(total, rawDone))
+    const current = typeof structured.current === 'string' && structured.current.trim() !== '' ? structured.current.trim() : undefined
+    const ratio = typeof structured.ratio === 'string' && structured.ratio.trim() !== '' ? structured.ratio.trim() : `${String(done)}/${String(total)}`
+    return {
+      done,
+      total,
+      ...(current !== undefined ? { current } : {}),
+      ratio,
+      percent: Math.round((done / total) * 100),
+    }
+  }
+  const msg = task.message
+  if (typeof msg !== 'string' || msg.trim() === '') return undefined
+  const match = TODO_MSG_RE.exec(msg)
+  if (match === null) return undefined
+  const done = Number(match[1] ?? match[3])
+  const total = Number(match[2] ?? match[4])
+  if (!Number.isFinite(done) || !Number.isFinite(total) || total <= 0 || done < 0 || done > total) return undefined
+  const rest = (match[5] ?? '').split(/\r?\n/)[0]?.trim() ?? ''
+  const current = rest !== '' ? rest : undefined
+  return {
+    done,
+    total,
+    ...(current !== undefined ? { current } : {}),
+    ratio: `${String(done)}/${String(total)}`,
+    percent: Math.round((done / total) * 100),
+  }
 }
