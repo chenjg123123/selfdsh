@@ -67,6 +67,8 @@ export interface RouterTask {
     readonly partition: string;
     /** Parent task id when a manager split one task into several. */
     readonly parentId?: string;
+    /** Linked cloud/hub task id when this row was dispatched remotely. */
+    readonly hubTaskId?: string;
     /** Short title for the board. */
     readonly subject: string;
     /** The instruction handed to the child, after the partition brief. */

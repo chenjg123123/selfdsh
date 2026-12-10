@@ -137,6 +137,8 @@ export interface TaskView {
   readonly priority: number
   readonly attempts: number
   readonly parentId?: string
+  /** Linked cloud/hub task id when this row was dispatched remotely. */
+  readonly hubTaskId?: string
   /** How the router decided this task's partition (`explicit` / `files` / `auto` / `default`). */
   readonly reason: string
   /** Ordered routing evidence, so a human can audit the decision. */
@@ -430,6 +432,7 @@ async function viewOf(task: RouterTask, deps: SnapshotDeps): Promise<TaskView> {
     reason: task.reason,
     because: task.because,
     ...task.parentId === undefined ? {} : { parentId: task.parentId },
+    ...task.hubTaskId === undefined ? {} : { hubTaskId: task.hubTaskId },
     ...task.sessionId === undefined ? {} : { sessionId: task.sessionId },
     ...task.worker === undefined ? {} : { worker: task.worker },
     progress,

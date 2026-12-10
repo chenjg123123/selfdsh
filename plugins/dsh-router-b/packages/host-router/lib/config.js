@@ -34,6 +34,21 @@ export const DEFAULT_CREDENTIAL_REFS = [
  * "forgets what it was doing" while still having room left in the window.
  */
 export const DEFAULT_CONTEXT_LIMIT = 262_144;
+/** Default age (in hours) after which an unstarted queued task is auto-cancelled. */
+export const DEFAULT_STALE_QUEUED_HOURS = 72;
+/**
+ * Validate and normalise `RouterConfig.staleQueuedHours`.
+ * Returns {@link DEFAULT_STALE_QUEUED_HOURS} when omitted; `0` disables cleanup.
+ * @throws {PartitionConfigError} when the value is negative or not a finite number.
+ */
+export function normaliseStaleQueuedHours(value) {
+    if (value === undefined)
+        return DEFAULT_STALE_QUEUED_HOURS;
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+        throw new PartitionConfigError('staleQueuedHours must be a finite number >= 0 (0 = disabled)');
+    }
+    return value;
+}
 /** Name the built-in 快任务 partition is routed by. */
 export const QUICK_PARTITION = 'quick';
 /** Default one-line description of the 快任务 partition. */

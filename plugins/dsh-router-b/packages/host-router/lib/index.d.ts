@@ -38,7 +38,7 @@
  *
  * @module host-router
  */
-import { normalisePartitions, resolveRoute } from './config.ts';
+import { normalisePartitions, normaliseStaleQueuedHours, resolveRoute } from './config.ts';
 import type { Partition, RouterConfig } from './config.ts';
 import type { RouterTask, TaskState } from './board.ts';
 import type { RouterSnapshot, TaskView } from './snapshot.ts';
@@ -65,8 +65,30 @@ interface LoginCheck {
  * @returns the same route behind the login check.
  */
 export declare function requireLogin(route: WebRouteLike, connection: () => LoginCheck | undefined): WebRouteLike;
+/** Input for programmatic cross-device task dispatch via `ctx.hostRouter.dispatchRemote`. */
+export interface RemoteDispatchInput {
+    readonly hubTaskId: string;
+    readonly title: string;
+    readonly instruction: string;
+    readonly partition?: string;
+    readonly workspace?: string;
+    readonly priority?: number;
+}
+/** Result of programmatic cross-device task dispatch. */
+export interface RemoteDispatchResult {
+    readonly taskId: string;
+    readonly partition: string;
+    readonly state: TaskState;
+    readonly existing: boolean;
+}
+/** Multi-device coordination role injected into top-level chat runtime context. */
+export interface CoordinationRoleInfo {
+    readonly role: 'leader' | 'follower';
+    readonly leaderId?: string;
+    readonly profile?: string;
+}
 /** Mount the router: partitions, board, tools, and the worker lifecycle. */
 export declare function apply(ctx: PluginContext, config: RouterConfig): Promise<void>;
 /** Exported so a deployment or test can validate config without booting the plugin. */
-export { normalisePartitions, resolveRoute };
+export { normalisePartitions, normaliseStaleQueuedHours, resolveRoute };
 export type { RouterConfig, Partition, RouterTask, TaskState, RouterSnapshot, TaskView };

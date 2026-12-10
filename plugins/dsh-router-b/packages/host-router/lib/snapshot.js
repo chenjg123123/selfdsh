@@ -262,6 +262,7 @@ async function viewOf(task, deps) {
         reason: task.reason,
         because: task.because,
         ...task.parentId === undefined ? {} : { parentId: task.parentId },
+        ...task.hubTaskId === undefined ? {} : { hubTaskId: task.hubTaskId },
         ...task.sessionId === undefined ? {} : { sessionId: task.sessionId },
         ...task.worker === undefined ? {} : { worker: task.worker },
         progress,

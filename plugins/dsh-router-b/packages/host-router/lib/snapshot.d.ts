@@ -84,6 +84,8 @@ export interface TaskView {
     readonly priority: number;
     readonly attempts: number;
     readonly parentId?: string;
+    /** Linked cloud/hub task id when this row was dispatched remotely. */
+    readonly hubTaskId?: string;
     /** How the router decided this task's partition (`explicit` / `files` / `auto` / `default`). */
     readonly reason: string;
     /** Ordered routing evidence, so a human can audit the decision. */

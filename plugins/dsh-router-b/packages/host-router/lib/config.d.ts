@@ -116,6 +116,14 @@ export declare const DEFAULT_CREDENTIAL_REFS: readonly CredentialRefConfig[];
  * "forgets what it was doing" while still having room left in the window.
  */
 export declare const DEFAULT_CONTEXT_LIMIT = 262144;
+/** Default age (in hours) after which an unstarted queued task is auto-cancelled. */
+export declare const DEFAULT_STALE_QUEUED_HOURS = 72;
+/**
+ * Validate and normalise `RouterConfig.staleQueuedHours`.
+ * Returns {@link DEFAULT_STALE_QUEUED_HOURS} when omitted; `0` disables cleanup.
+ * @throws {PartitionConfigError} when the value is negative or not a finite number.
+ */
+export declare function normaliseStaleQueuedHours(value: number | undefined): number;
 /** Router configuration; `partitions` is the only required member. */
 export interface RouterConfig {
     readonly partitions: readonly PartitionConfig[];
@@ -221,6 +229,12 @@ export interface RouterConfig {
      * installing a tool). On by default; `false` turns it off.
      */
     readonly quick?: QuickConfig | false;
+    /**
+     * Queued tasks that have waited this many hours without starting (and have no
+     * currently active `dependsOn`) are automatically cancelled. Default 72; `0`
+     * disables automatic stale queued task cleanup.
+     */
+    readonly staleQueuedHours?: number;
 }
 /** Name the built-in 快任务 partition is routed by. */
 export declare const QUICK_PARTITION = "quick";

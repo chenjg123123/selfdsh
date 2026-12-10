@@ -41,7 +41,7 @@
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
-import { DEFAULT_CONTEXT_LIMIT, DEFAULT_CREDENTIAL_REFS, PartitionConfigError, QUICK_PARTITION, normalisePartitions, partitionBrief, quickPartition, resolveRoute, resolveRouteSmart, } from "./config.js";
+import { DEFAULT_CONTEXT_LIMIT, DEFAULT_CREDENTIAL_REFS, PartitionConfigError, QUICK_PARTITION, normalisePartitions, normaliseStaleQueuedHours, partitionBrief, quickPartition, resolveRoute, resolveRouteSmart, } from "./config.js";
 import { formatTokens, pressureTokensOf } from "./context.js";
 import { parseWorkerReport } from "./report.js";
 import { INTERRUPTED_NOTE, SETTLED, TaskBoard, isDead, isFinished, mark, nextTaskId, summarize, tail } from "./board.js";
@@ -285,6 +285,8 @@ function userMessage(text) {
 }
 /** Mount the router: partitions, board, tools, and the worker lifecycle. */
 export async function apply(ctx, config) {
+    const staleQueuedHours = normaliseStaleQueuedHours(config.staleQueuedHours);
+    const STALE_QUEUED_MS = Math.max(0, staleQueuedHours) * 3600_000;
     const declared = normalisePartitions(config.partitions, {
         workers: DEFAULT_SLOTS,
         manager: config.manager !== false,
@@ -687,6 +689,18 @@ export async function apply(ctx, config) {
     const instructed = new WeakSet();
     /** Session ids of the chats that carry them: their user messages go into the goal note. */
     const chatIds = new Set();
+    /** Latest multi-device coordination role published via `ctx.hostRouter.setCoordinationRole`. */
+    let coordinationRole;
+    const hubRoleContextText = () => {
+        if (coordinationRole === undefined)
+            return '';
+        const profile = coordinationRole.profile ?? 'default';
+        if (coordinationRole.role === 'leader') {
+            return `【多设备协同角色】你是 Leader（总控，profile=${profile}）。跨设备任务统一由你派发、追踪和向用户汇报；发现执行方离线或死任务时可以取消、重试或改派。`;
+        }
+        const leaderId = coordinationRole.leaderId ?? 'unknown';
+        return `【多设备协同角色】你是本机执行方（profile=${profile}，Leader 为 ${leaderId}）。你负责执行本机工作区的任务；云端派来的任务做完后会自动回传给 Leader，不需要重复通知。`;
+    };
     /** Give one chat Agent its dispatcher instructions as a per-agent system section. */
     const instructAnchor = (agent) => {
         if (instructed.has(agent))
@@ -734,6 +748,18 @@ export async function apply(ctx, config) {
         }
         catch (error) {
             ctx.logger.warn(`router: could not install the goal note for ${sessionId}: ${String(error)}`);
+        }
+        try {
+            prompt.context({
+                name: 'router:hub-role',
+                order: (prompt.getContextOrder?.('WEB_SURFACE') ?? 210) + 55,
+                text: () => hubRoleContextText(),
+                interpolate: false,
+                required: true,
+            });
+        }
+        catch (error) {
+            ctx.logger.warn(`router: could not install hub role context for ${sessionId}: ${String(error)}`);
         }
     };
     // Whoever makes the anchor live — this plugin, or the session controller when
@@ -1131,9 +1157,75 @@ export async function apply(ctx, config) {
         stallTimer.unref?.();
         ctx.effect(() => () => { clearInterval(stallTimer); }, 'host-router: stall timer');
     }
+    // Stale queued task cleanup: cancel rows stuck in `queued` past STALE_QUEUED_MS
+    // whose dependencies are not currently running/dispatched.
+    let lastPruneAt = 0;
+    let pruningStale = false;
+    const pruneStaleQueued = async () => {
+        if (STALE_QUEUED_MS <= 0 || pruningStale)
+            return 0;
+        pruningStale = true;
+        try {
+            const now = Date.now();
+            const all = board.list();
+            const byId = new Map(all.map(row => [row.id, row]));
+            const hours = Math.round(STALE_QUEUED_MS / 3600_000);
+            let pruned = 0;
+            for (const row of all) {
+                if (row.state !== 'queued')
+                    continue;
+                const stampText = row.updatedAt || row.createdAt;
+                const at = Date.parse(stampText);
+                if (!Number.isFinite(at) || now - at < STALE_QUEUED_MS)
+                    continue;
+                const hasActiveDep = (row.dependsOn ?? []).some((depId) => {
+                    const dep = byId.get(depId);
+                    return dep !== undefined && (dep.state === 'running' || dep.state === 'dispatched');
+                });
+                if (hasActiveDep)
+                    continue;
+                await board.patch(row.id, {
+                    state: 'cancelled',
+                    error: `排队超过 ${String(hours)} 小时未开始，已自动清理`,
+                    summary: '排队超时自动取消',
+                });
+                pruned++;
+            }
+            lastPruneAt = Date.now();
+            if (pruned > 0)
+                ctx.logger.info(`host-router: auto-cancelled ${String(pruned)} stale queued task(s)`);
+            return pruned;
+        }
+        finally {
+            pruningStale = false;
+        }
+    };
+    if (STALE_QUEUED_MS > 0) {
+        const staleTimer = setInterval(() => {
+            void pruneStaleQueued()
+                .then((pruned) => {
+                if (pruned > 0)
+                    return afterChange().catch(() => { });
+                return undefined;
+            })
+                .catch((error) => {
+                ctx.logger.warn(`host-router: stale queued timer failed: ${String(error)}`);
+            });
+        }, Math.min(30 * 60_000, Math.max(60_000, Math.floor(STALE_QUEUED_MS / 12))));
+        staleTimer.unref?.();
+        ctx.effect(() => () => { clearInterval(staleTimer); }, 'host-router: stale queued timer');
+    }
     /** Set when a snapshot pass settled a row from its log; the queue is driven after the pass. */
     let settledFromLog = false;
     const buildAndWriteSnapshot = async () => {
+        if (STALE_QUEUED_MS > 0 && Date.now() - lastPruneAt >= 60_000) {
+            const pruned = await pruneStaleQueued().catch((error) => {
+                ctx.logger.warn(`host-router: stale queued cleanup skipped: ${String(error)}`);
+                return 0;
+            });
+            if (pruned > 0)
+                settledFromLog = true;
+        }
         const byId = new Map(board.list().map(row => [row.id, row]));
         const snapshot = await buildSnapshot({
             progress: () => progressOf(),
@@ -1505,6 +1597,7 @@ export async function apply(ctx, config) {
             id: nextTaskId(sequence++),
             partition: decision.partition.name,
             ...input.parent_task === undefined ? {} : { parentId: input.parent_task },
+            ...input.hubTaskId === undefined ? {} : { hubTaskId: input.hubTaskId },
             subject: input.subject ?? input.text.replace(/\s+/g, ' ').slice(0, 72),
             body: input.text,
             state: 'queued',
@@ -2063,7 +2156,9 @@ export async function apply(ctx, config) {
      */
     const newAnchorSession = async (sessionId, options = {}) => {
         const cwd = anchorDirOf(partitions);
-        const from = options.renew === true ? (options.from ?? anchorSessionId) : undefined;
+        // Only a chat can be continued: a worker's session named as `from` means the current chat.
+        const named = options.from !== undefined && !board.list().some(task => task.sessionId === options.from) ? options.from : undefined;
+        const from = options.renew === true ? (named ?? anchorSessionId) : undefined;
         const renewed = from === undefined ? {} : { renewedFrom: from };
         if (sessionId !== undefined) {
             const live = ctx.get('agents')?.get(sessionId);
@@ -2598,7 +2693,7 @@ export async function apply(ctx, config) {
      * cancelled. A human stop also tells the manager above it.
      * @returns the session that was interrupted, if any.
      */
-    const stopRow = async (task, reason, byHuman) => {
+    const stopRow = async (task, reason, byHuman, prefixError = true) => {
         const activation = inFlight.get(task.id);
         const sessionId = activation?.childId ?? task.sessionId;
         const live = activation !== undefined || task.state === 'running' || task.state === 'dispatched' || task.state === 'interrupted';
@@ -2616,7 +2711,7 @@ export async function apply(ctx, config) {
         const note = byHuman ? `人工停止${reason === undefined || reason.trim() === '' ? '' : `: ${reason.trim()}`}` : reason;
         await board.patch(task.id, {
             state: 'cancelled',
-            ...note === undefined || note === '' ? {} : { error: `cancelled: ${note}` },
+            ...note === undefined || note === '' ? {} : { error: prefixError ? `cancelled: ${note}` : note },
         });
         if (byHuman)
             await tellManager(task, reason);
@@ -3807,6 +3902,7 @@ export async function apply(ctx, config) {
     // Optional in-process handle for a host-side bridge. The JSON snapshot is the
     // guaranteed contract; this only saves a file read when cordis offers `set`.
     const service = {
+        ready: () => true,
         snapshot: (_request) => publishSnapshot(),
         task: async (taskId) => (await publishSnapshot()).tasks.find(task => task.id === taskId),
         snapshotPath,
@@ -3814,6 +3910,66 @@ export async function apply(ctx, config) {
         notice: (text) => {
             if (typeof text === 'string' && text.trim() !== '')
                 notice(text.trim().slice(0, 500));
+        },
+        /** Idempotently enqueue and pump a remote/hub task onto a local partition. */
+        dispatchRemote: async (input) => {
+            if (typeof input.hubTaskId !== 'string' || input.hubTaskId.trim() === '') {
+                throw new Error('dispatchRemote requires non-empty hubTaskId');
+            }
+            if (typeof input.instruction !== 'string' || input.instruction.trim() === '') {
+                throw new Error('dispatchRemote requires non-empty instruction');
+            }
+            const existing = board.list().find(row => row.hubTaskId === input.hubTaskId && !SETTLED.has(row.state));
+            if (existing !== undefined) {
+                return { taskId: existing.id, partition: existing.partition, state: existing.state, existing: true };
+            }
+            const named = [input.partition, input.workspace]
+                .filter((value) => typeof value === 'string' && value.trim() !== '')
+                .map(value => partitions.find(entry => entry.name === value.trim()))
+                .find((entry) => entry !== undefined);
+            const decision = named !== undefined
+                ? { partition: named, reason: 'explicit', because: [`remote hub task ${input.hubTaskId} named "${named.name}"`] }
+                : await route({ text: input.instruction });
+            if (!isEnabled(decision.partition.name)) {
+                throw new Error(`partition "${decision.partition.name}" is disabled; enable it from the router panel first`);
+            }
+            const level = decision.partition.managerEnabled ? 'manager' : 'worker';
+            const subject = typeof input.title === 'string' && input.title.trim() !== '' ? input.title.trim() : undefined;
+            const tier = decision.partition.quick === true
+                ? { tier: 'easy', source: 'explicit', reason: '快任务：用快模型' }
+                : await decideTier({
+                    text: input.instruction,
+                    partition: decision.partition.name,
+                    ...subject === undefined ? {} : { subject },
+                });
+            const anchorAgent = liveAgent(anchorSessionId) ?? await ensureAnchor().catch(() => undefined);
+            const caller = anchorAgent ?? lastCaller;
+            const task = await enqueue({
+                text: input.instruction,
+                hubTaskId: input.hubTaskId,
+                ...subject === undefined ? {} : { subject },
+                ...input.priority === undefined ? {} : { priority: input.priority },
+            }, decision, level, caller, tier);
+            await pump(decision.partition.name, caller);
+            await publishSnapshot().catch(() => { });
+            const after = board.get(task.id) ?? task;
+            return { taskId: after.id, partition: after.partition, state: after.state, existing: false };
+        },
+        /** Cancel a local task by local taskId or by hubTaskId. */
+        cancelTask: async (taskId, reason) => {
+            const task = board.get(taskId)
+                ?? board.list().find(row => row.hubTaskId === taskId && !SETTLED.has(row.state))
+                ?? board.list().find(row => row.hubTaskId === taskId);
+            if (task === undefined || SETTLED.has(task.state))
+                return false;
+            await stopRow(task, reason ?? '远端已取消', false, false);
+            await afterChange().catch(() => { });
+            await publishSnapshot().catch(() => { });
+            return true;
+        },
+        /** Set or clear the multi-device coordination role shown in top-level chat context. */
+        setCoordinationRole: (info) => {
+            coordinationRole = info;
         },
     };
     // `provide` registers the service; `set` alone throws on a name nobody
@@ -3824,7 +3980,7 @@ export async function apply(ctx, config) {
                 ctx.provide('hostRouter', service);
             else
                 ctx.set('hostRouter', service);
-            ctx.logger.info('host-router: published ctx.hostRouter { snapshot, task, snapshotPath, notice }');
+            ctx.logger.info('host-router: published ctx.hostRouter { ready, snapshot, task, snapshotPath, notice, dispatchRemote, cancelTask, setCoordinationRole }');
         }
         catch (error) {
             ctx.logger.warn(`host-router: could not publish ctx.hostRouter: ${String(error)}`);
@@ -4099,6 +4255,10 @@ export async function apply(ctx, config) {
             await pump(partition.name, anchor).catch(() => { });
         await publishSnapshot().catch(() => { });
     };
+    // Clean up any stale queued tasks left over before this startup.
+    await pruneStaleQueued().catch((error) => {
+        ctx.logger.warn(`host-router: startup stale queued cleanup failed: ${String(error)}`);
+    });
     // Off the boot path: agents, sessions and the subagent manager must be up first.
     const resumeTimer = setTimeout(() => {
         void resumeInterrupted().catch((error) => {
@@ -4111,5 +4271,5 @@ export async function apply(ctx, config) {
         + `${String(board.list().filter(task => task.state === 'queued').length)} queued task(s)`);
 }
 /** Exported so a deployment or test can validate config without booting the plugin. */
-export { normalisePartitions, resolveRoute };
+export { normalisePartitions, normaliseStaleQueuedHours, resolveRoute };
 //# sourceMappingURL=index.js.map
