@@ -443,22 +443,38 @@ const usageEvent = (seq, inputTokens, cacheReadTokens = 0) => ({
   },
 })
 
+test('route_task allows a 560k session under the 800k default ceiling', async () => {
+  const h = harness({ logs: [['root', [usageEvent(0, 500_000, 60_000)]]] })
+  const root = fakeAgent('root')
+  h.agents.set(root.id, root)
+  await apply(h.ctx, baseConfig({ boardDir: h.boardDir }))
+
+  const created = await h.call('route_task')({ text: 'split the reducer', partition: 'front' }, root)
+  assert.equal(created.state, 'dispatched')
+  assert.equal(h.starts.length, 1)
+})
+
 test('route_task refuses to delegate once the caller itself passed the ceiling', async () => {
-  const h = harness({ logs: [['root', [usageEvent(0, 300_000, 40_000)]]] })
+  const h = harness({ logs: [['root', [usageEvent(0, 760_000, 50_000)]]] })
   const root = fakeAgent('root')
   h.agents.set(root.id, root)
   await apply(h.ctx, baseConfig({ boardDir: h.boardDir }))
 
   await assert.rejects(
     () => h.call('route_task')({ text: 'split the reducer', partition: 'front' }, root),
-    /attach ceiling/,
+    (err) => {
+      assert.match(err.message, /attach ceiling/)
+      assert.match(err.message, /compact/)
+      assert.match(err.message, /contextLimitTokens/)
+      return true
+    },
   )
   assert.equal(h.starts.length, 0, 'nothing was dispatched')
 })
 
 test('task_resume refuses to attach to a worker past the ceiling', async () => {
   // child-1 is the first activation, so its log can be seeded before it starts.
-  const h = harness({ logs: [['child-1', [usageEvent(0, 250_000, 20_000)]]] })
+  const h = harness({ logs: [['child-1', [usageEvent(0, 780_000, 40_000)]]] })
   const root = fakeAgent('root')
   h.agents.set(root.id, root)
   await apply(h.ctx, baseConfig({ boardDir: h.boardDir }))

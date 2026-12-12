@@ -157,6 +157,9 @@ export function createLeaderControl({ client, profile, overrideFile, logger, onR
 /** Start the cloud-channel sync (sync.js) unless `sync: false`. */
 function startSync(ctx, config, client, env, profile, leaderControl) {
   const options = config.sync === false ? { mirror: false, notices: false } : { ...(typeof config.sync === 'object' ? config.sync : {}) }
+  if (config.exchangeIntervalMs !== undefined && options.exchangeIntervalMs === undefined) {
+    options.exchangeIntervalMs = config.exchangeIntervalMs
+  }
   if (options.mirror === false && options.notices === false) { ctx.logger.info('agent-hub: cloud sync off (sync: false)'); return undefined }
   if (!client.config.ok || !client.hasToken()) { ctx.logger.info('agent-hub: cloud sync waits for a configured hub and token'); return undefined }
   const get = name => () => { try { return typeof ctx.get === 'function' ? ctx.get(name) : undefined } catch { return undefined } }

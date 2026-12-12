@@ -181,7 +181,7 @@ scripts/workspaces.example.json). Check the merged result offline with:
   python agent_client.py workspaces
 --- end ---
 """
-import argparse, base64, json, os, re, shutil, socket, ssl, sys, time, urllib.error, urllib.parse, urllib.request
+import argparse, base64, datetime, json, os, re, shutil, socket, ssl, sys, time, urllib.error, urllib.parse, urllib.request
 
 PROTOCOL = "dsh-agent/2.0"
 CLIENT_VERSION = "agent_client/2.3.0"
@@ -1618,8 +1618,30 @@ def session_entry(it):
 
 
 def _pid_alive(pid):
-    if not isinstance(pid, int) or pid <= 0:
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
         return False
+    if os.name == "nt":
+        import ctypes
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        ERROR_ACCESS_DENIED = 5
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        kernel32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+        kernel32.GetExitCodeProcess.restype = ctypes.c_int
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32.CloseHandle.restype = ctypes.c_int
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not handle:
+            return ctypes.get_last_error() == ERROR_ACCESS_DENIED
+        try:
+            exit_code = ctypes.c_uint32(0)
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return False
+            return exit_code.value == STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
     try:
         os.kill(pid, 0)
         return True
@@ -1670,6 +1692,95 @@ def executor_lock_status(lock_path, pid_alive=None):
     return False, pid, "stale lock (process not running)" if pid else "empty lock"
 
 
+def _parse_iso_ts(value):
+    if isinstance(value, (int, float)):
+        v = float(value)
+        return v / 1000.0 if v > 1e12 else v
+    if not isinstance(value, str) or not value.strip():
+        return None
+    s = value.strip()
+    if s.endswith("Z") or s.endswith("z"):
+        s = s[:-1] + "+00:00"
+    try:
+        dt = datetime.datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=datetime.timezone.utc)
+        return dt.timestamp()
+    except ValueError:
+        return None
+
+
+def bridge_lock_status(lock_path, pid_alive=None, max_age=120, now=None):
+    """Return (alive: bool, pid: int | None, detail: str) for <exchange>/.dsh-bridge.lock.
+
+    Supports JSON (`{"pid": 123, "updated_at": "..."}`) and first-line `<pid> <iso>` formats.
+    """
+    if not lock_path or not os.path.isfile(lock_path):
+        return False, None, "bridge lock missing"
+    try:
+        with open(lock_path, encoding="utf-8", errors="replace") as fh:
+            raw = fh.read().strip()
+    except OSError as e:
+        return False, None, f"unreadable ({e})"
+    if not raw:
+        return False, None, "empty bridge lock"
+    pid = None
+    updated_ts = None
+    if raw.startswith("{"):
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            data = None
+        if isinstance(data, dict):
+            raw_pid = data.get("pid")
+            if isinstance(raw_pid, int) and not isinstance(raw_pid, bool) and raw_pid > 0:
+                pid = raw_pid
+            elif isinstance(raw_pid, str) and raw_pid.strip().isdigit() and int(raw_pid.strip()) > 0:
+                pid = int(raw_pid.strip())
+            for key in ("updated_at", "updatedAt", "at", "timestamp"):
+                if key in data:
+                    updated_ts = _parse_iso_ts(data.get(key))
+                    if updated_ts is not None:
+                        break
+    else:
+        first_line = raw.splitlines()[0].strip() if raw.splitlines() else ""
+        parts = first_line.split()
+        if parts and parts[0].isdigit() and int(parts[0]) > 0:
+            pid = int(parts[0])
+        if len(parts) >= 2:
+            updated_ts = _parse_iso_ts(parts[1])
+    if not pid:
+        return False, None, "invalid bridge lock"
+    alive_fn = pid_alive or _pid_alive
+    if not alive_fn(pid):
+        return False, pid, "stale bridge lock (process not running)"
+    if updated_ts is None:
+        try:
+            updated_ts = os.path.getmtime(lock_path)
+        except OSError:
+            updated_ts = None
+    if max_age is not None and updated_ts is not None:
+        cur = time.time() if now is None else float(now)
+        age = cur - updated_ts
+        if age > max_age:
+            return False, pid, f"stale bridge lock ({int(age)}s > {int(max_age)}s)"
+    return True, pid, "alive (dsh-bridge)"
+
+
+def any_executor_lock_status(exchange_root, pid_alive=None, max_age=120, now=None):
+    """Check .executor.lock first, then .dsh-bridge.lock. Returns (alive, pid, detail, kind)."""
+    ex = os.path.abspath(exchange_root)
+    alive, pid, detail = executor_lock_status(os.path.join(ex, ".executor.lock"), pid_alive=pid_alive)
+    if alive:
+        return True, pid, detail, "executor"
+    b_alive, b_pid, b_detail = bridge_lock_status(
+        os.path.join(ex, ".dsh-bridge.lock"), pid_alive=pid_alive, max_age=max_age, now=now
+    )
+    if b_alive:
+        return True, b_pid, b_detail, "dsh-bridge"
+    return False, pid, detail, None
+
+
 def is_mcp_only_config(st, exchange_root=None, pid_alive=None):
     """True when config clearly targets /mcp directly (or mcp_bridge.py) rather than resident `agent_client.py run`."""
     if st.get("mcp_only"):
@@ -1677,7 +1788,7 @@ def is_mcp_only_config(st, exchange_root=None, pid_alive=None):
     if st.get("platform") in MCP_ONLY_PLATFORMS and not st.get("has_local_executor"):
         ex = exchange_root or st.get("exchange")
         if ex:
-            alive, _pid, _detail = executor_lock_status(os.path.join(os.path.abspath(ex), ".executor.lock"), pid_alive=pid_alive)
+            alive, _pid, _detail, _kind = any_executor_lock_status(ex, pid_alive=pid_alive)
             if alive:
                 return False
         return True
@@ -1724,7 +1835,7 @@ class Bridge:
     def executor_alive(self):
         if self._executor_alive_fn is not None:
             return bool(self._executor_alive_fn())
-        alive, _pid, _detail = executor_lock_status(os.path.join(self.root, ".executor.lock"))
+        alive, _pid, _detail, _kind = any_executor_lock_status(self.root, now=self._wall_clock())
         return alive
 
     def release_stale_inbox(self):
@@ -2980,15 +3091,22 @@ def cmd_doctor(wd, env, dotenv, agent, agent_src, wm, st, a, out=print, opener=N
             pass
     out(f"日志         {st.get('log_file')}")
     lock_path = os.path.join(os.path.abspath(ex), ".executor.lock")
+    bridge_lock_path = os.path.join(os.path.abspath(ex), ".dsh-bridge.lock")
     lock_alive, lock_pid, lock_detail = executor_lock_status(lock_path, pid_alive=pid_alive)
+    bridge_alive, bridge_pid, bridge_detail = bridge_lock_status(bridge_lock_path, pid_alive=pid_alive)
     if is_mcp_only_config(st, ex, pid_alive=pid_alive):
         out(f"执行模式     /mcp 模式（platform={st.get('platform')}；请使用 /mcp 或 mcp_bridge.py，不要启动 agent_client.py run）")
         if lock_alive:
             notes.append(f"检测到存活的 .executor.lock（pid={lock_pid}），但当前配置为仅 /mcp 模式：请勿同时运行 agent_client.py run 与 mcp_bridge.py")
     else:
-        out(f"executor     {'运行中 (pid=' + str(lock_pid) + ')' if lock_alive else '未运行（' + lock_detail + '）'}  lock={lock_path}")
-        if not lock_alive and st.get("role") in ("worker", "coder", "tester") and not st.get("pull_every_seconds"):
-            notes.append(f"没有检测到存活的 worker_executor（{lock_path}）：常驻 worker 缺 executor 时任务会滞留在 inbox/，请启动 worker_executor.py（或改用 mcp_bridge.py）")
+        if lock_alive:
+            out(f"executor     运行中 (pid={lock_pid})  lock={lock_path}")
+        elif bridge_alive:
+            out(f"executor     DSH bridge 运行中 (pid={bridge_pid})  lock={bridge_lock_path}")
+        else:
+            out(f"executor     未运行（{lock_detail}）  lock={lock_path}")
+            if st.get("role") in ("worker", "coder", "tester") and not st.get("pull_every_seconds"):
+                notes.append(f"没有检测到存活的 worker_executor（{lock_path}）：常驻 worker 缺 executor 时任务会滞留在 inbox/，请启动 worker_executor.py（或改用 mcp_bridge.py）")
     out("")
     out("设置（值 / 来源）")
     summary = settings_summary(st)
@@ -3143,7 +3261,7 @@ def check_run_mode(st, exchange, allow_legacy_run=False, pid_alive=None):
             "Use /mcp directly or `python mcp_bridge.py` instead, or pass --allow-legacy-run to start anyway."
         )
     lock_path = os.path.join(os.path.abspath(exchange), ".executor.lock")
-    alive, _pid, detail = executor_lock_status(lock_path, pid_alive=pid_alive)
+    alive, _pid, detail, _kind = any_executor_lock_status(exchange, pid_alive=pid_alive)
     if not alive and st.get("role") in ("worker", "coder", "tester"):
         return (f"no active worker_executor detected ({detail}: {lock_path}); "
                 f"tasks stuck in inbox/ >= {INBOX_STALE_SECONDS}s will be auto-released. "

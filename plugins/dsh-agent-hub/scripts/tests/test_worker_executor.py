@@ -42,18 +42,31 @@ class Exchange:
         self.ex = we.Executor(self.root, self.logs.append, **kwargs)
         self.ex.ensure_boxes()
 
-    def task(self, task_id, instruction="", title="t", type="custom", context=None, workspace=None, duties=None):
+    def task(self, task_id, instruction="", title="t", type="custom", context=None, workspace=None, duties=None,
+             inputs=None, files=None, claim_and_handle=True):
         d = os.path.join(self.root, "inbox", task_id)
         os.makedirs(d, exist_ok=True)
+        for name, content in (files or {}).items():
+            p = os.path.join(d, name)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            mode = "wb" if isinstance(content, (bytes, bytearray)) else "w"
+            if mode == "wb":
+                with open(p, "wb") as f:
+                    f.write(content)
+            else:
+                with open(p, "w", encoding="utf-8", newline="\n") as f:
+                    f.write(content)
         task = {"protocol": we.PROTOCOL, "task_id": task_id, "type": type, "title": title,
                 "instruction": instruction, "workspace": "dsh-warroom",
                 "workspace_path": workspace if workspace is not None else self.workspace,
-                "inputs": [], "output": {}, "context": context or {}, "attempt": 1,
+                "inputs": list(inputs or []), "output": {}, "context": context or {}, "attempt": 1,
                 "exchange": {"result_dir": f"outbox/{task_id}", "failed_dir": f"failed/{task_id}"}}
         if duties is not None:
             task["duties"] = duties
         with open(os.path.join(d, "task.json"), "w", encoding="utf-8", newline="\n") as f:
             f.write(json.dumps(task, ensure_ascii=False, indent=2))
+        if not claim_and_handle:
+            return True
         return self.ex.claim(task_id) and self.ex.handle(task_id)
 
     def result(self, task_id, box="outbox"):
@@ -223,7 +236,7 @@ class ExecutorTest(unittest.TestCase):
         self.assertIn("越界", r["needs_input"])
 
     def test_denied_git_push_is_refused(self):
-        self.x.task("t-deny-git", "命令: git push origin main")
+        self.x.task("t-deny-git", "命令: git push --force origin main")
         self.assertEqual(self.x.result("t-deny-git", "failed")["error"]["code"], "COMMAND_DENIED")
 
     @unittest.skipUnless(sys.platform == "win32", "Windows-only test")
@@ -550,3 +563,376 @@ class ErrorClassificationTest(unittest.TestCase):
         self.assertNotIn("<!DOCTYPE", r["summary"])
         raw_saved = ex.read_file("t-html", "output.txt", "failed")
         self.assertIn("CF Ray 999", raw_saved)
+
+
+class GitSafetyRulesTest(unittest.TestCase):
+    """Fine-grained git DENY rules allow safe workflows while blocking destructive operations."""
+
+    def test_destructive_git_commands_are_denied(self):
+        denied = (
+            "git push --force origin main",
+            "git push -f origin feature/x",
+            "git push --force-with-lease origin feat",
+            "git push --mirror origin",
+            "git push --delete origin feat",
+            "git push -d origin feat",
+            "git push origin :feat",
+            "git push origin +main",
+            "git -C repo push --force origin main",
+            "git reset --hard HEAD~1",
+            "git reset --hard",
+            "git clean -fd",
+            "git clean -f",
+            "git clean --force",
+            "git checkout -- README.md",
+            "git checkout .",
+            "git restore .",
+            "git rebase main",
+            "git filter-branch --tree-filter 'rm -f a' HEAD",
+            "git filter-repo --path foo",
+            "git branch -D old-branch",
+            "git gc --prune=now",
+            "git prune",
+        )
+        for cmd in denied:
+            with self.assertRaises(we.Refused, msg=f"expected COMMAND_DENIED for: {cmd}") as cm:
+                we.check_denied(cmd)
+            self.assertEqual(cm.exception.code, "COMMAND_DENIED", cmd)
+
+    def test_safe_git_commands_are_allowed(self):
+        allowed = (
+            "git status",
+            "git add .",
+            "git add src/app.py",
+            'git commit -m "feat: allow normal push --force text in commit message"',
+            "git push origin feature/safe-branch",
+            "git push -u origin feature/safe-branch",
+            "git push origin main",
+            "git fetch origin",
+            "git pull --ff-only",
+            "git switch -c feature/new-ui",
+            "git checkout feature/existing",
+            "git merge --no-ff feature/x",
+            "git stash push -m wip",
+            "git tag v1.2.3",
+            "git branch -d merged-branch",
+            "git clean -n",
+            "git reset --soft HEAD~1",
+        )
+        for cmd in allowed:
+            we.check_denied(cmd)
+
+    def test_safe_child_env_preserves_git_ssh_and_blocks_dsh(self):
+        saved = {}
+        injected = {
+            "SSH_AUTH_SOCK": "/tmp/ssh-agent.sock",
+            "SSH_AGENT_PID": "4242",
+            "GIT_SSH": "/usr/bin/ssh",
+            "GIT_SSH_COMMAND": "ssh -o BatchMode=yes",
+            "HOME": "/home/tester",
+            "DSH_SECRET_TEST": "must-not-leak",
+        }
+        for k, v in injected.items():
+            saved[k] = os.environ.get(k)
+            os.environ[k] = v
+        try:
+            env = we.safe_child_env({"TASK_INPUTS_DIR": "/tmp/inputs", "DSH_EXTRA_BLOCK": "nope"})
+            for k in ("SSH_AUTH_SOCK", "SSH_AGENT_PID", "GIT_SSH", "GIT_SSH_COMMAND", "HOME"):
+                self.assertEqual(env.get(k), injected[k], k)
+            self.assertEqual(env.get("GIT_TERMINAL_PROMPT"), "0")
+            self.assertEqual(env.get("SSH_ASKPASS_REQUIRE"), "never")
+            self.assertEqual(env.get("TASK_INPUTS_DIR"), "/tmp/inputs")
+            self.assertFalse(any(k.upper().startswith("DSH_") for k in env))
+        finally:
+            for k, old in saved.items():
+                if old is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = old
+
+
+class TaskInputsTest(unittest.TestCase):
+    """Delivered attachments in working/<task_id>/ work across file, script, and run actions."""
+
+    def setUp(self):
+        self.ws = mkdtemp()
+        self.x = Exchange(self.ws)
+
+    def tearDown(self):
+        self.x.cleanup()
+        shutil.rmtree(self.ws, ignore_errors=True)
+
+    def test_task_input_files_and_resolve_security(self):
+        work = os.path.join(self.x.root, "working", "t-sec")
+        os.makedirs(work, exist_ok=True)
+        for name in ("task.json", "claim.json", "ABORTED.json", ".executor-start.json",
+                     "progress.jsonl", "session.jsonl", ".hidden", "temp.tmp", "spec.md", "agent.token"):
+            with open(os.path.join(work, name), "w", encoding="utf-8") as f:
+                f.write("data\n")
+        self.assertEqual(self.x.ex.task_input_files("t-sec"), ["agent.token", "spec.md"])
+        self.assertEqual(self.x.ex.resolve_task_input("t-sec", "spec.md"), os.path.abspath(os.path.join(work, "spec.md")))
+        self.assertIsNone(self.x.ex.resolve_task_input("t-sec", "task.json"))
+        self.assertIsNone(self.x.ex.resolve_task_input("t-sec", "missing.txt"))
+        for bad in ("../other.txt", "/etc/passwd", "C:\\Windows\\win.ini"):
+            with self.assertRaises(we.Refused) as cm:
+                self.x.ex.resolve_task_input("t-sec", bad)
+            self.assertEqual(cm.exception.code, "PATH_OUTSIDE_WORKSPACE", bad)
+        with self.assertRaises(we.Refused) as cm:
+            self.x.ex.resolve_task_input("t-sec", "agent.token")
+        self.assertEqual(cm.exception.code, "SECRET_FILE")
+
+    def test_action_file_falls_back_to_task_input_attachment(self):
+        body = "line-one\nline-two-from-input\nline-three\n"
+        self.x.task(
+            "t-file-inp",
+            "读取附件 notes.txt 的 sha256 和第 2 行",
+            inputs=[{"name": "notes.txt", "from_task": "t-file-inp"}],
+            files={"notes.txt": body},
+        )
+        r = self.x.result("t-file-inp")
+        self.assertEqual(r["status"], "completed", r)
+        self.assertIn(hashlib.sha256(body.encode()).hexdigest(), r["summary"])
+        self.assertIn("line2: line-two-from-input", r["summary"])
+
+    def test_action_script_auto_plans_and_runs_delivered_script_attachment(self):
+        script_body = "import os\nprint('ran-from-attachment', os.path.basename(__file__))\n"
+        self.x.task(
+            "t-scr-inp",
+            "请运行附件中的 probe_input.py 并回传 stdout",
+            type="code",
+            inputs=[{"name": "probe_input.py", "from_task": "t-scr-inp"}],
+            files={"probe_input.py": script_body},
+        )
+        r = self.x.result("t-scr-inp")
+        self.assertEqual(r["status"], "completed", r)
+        self.assertIn("ran-from-attachment probe_input.py", r["summary"])
+        materialized = os.path.join(self.ws, ".dsh-executor", "t-scr-inp", "probe_input.py")
+        self.assertTrue(os.path.isfile(materialized))
+
+    def test_action_script_empty_code_falls_back_to_filename_and_checks_deny(self):
+        self.x.task(
+            "t-scr-fallback",
+            "run attached script",
+            context={"executor": {"action": "script", "filename": "calc.py"}},
+            inputs=[{"name": "calc.py"}],
+            files={"calc.py": "print('calc', 6 * 7)\n"},
+        )
+        r = self.x.result("t-scr-fallback")
+        self.assertEqual(r["status"], "completed", r)
+        self.assertIn("calc 42", r["summary"])
+
+        self.x.task(
+            "t-scr-bad",
+            "请运行 evil.py",
+            inputs=[{"name": "evil.py"}],
+            files={"evil.py": "import os\nos.system('git reset --hard')\n"},
+        )
+        r_bad = self.x.result("t-scr-bad", "failed")
+        self.assertEqual(r_bad["error"]["code"], "COMMAND_DENIED")
+
+    def test_action_run_materializes_inputs_and_injects_task_inputs_dir(self):
+        py = we.python_exe()
+        cmd = f'& "{py}" -c "import os, pathlib; d=os.environ[\'TASK_INPUTS_DIR\']; print(d); print((pathlib.Path(d)/\'payload.txt\').read_text().strip())"'
+        if os.name != "nt":
+            cmd = f'{py} -c "import os, pathlib; d=os.environ[\'TASK_INPUTS_DIR\']; print(d); print((pathlib.Path(d)/\'payload.txt\').read_text().strip())"'
+        self.x.task(
+            "t-run-inp",
+            "run with input",
+            context={"executor": {"action": "run", "cmd": cmd}},
+            inputs=[{"name": "payload.txt"}],
+            files={"payload.txt": "hello-attachment\n"},
+        )
+        r = self.x.result("t-run-inp")
+        self.assertEqual(r["status"], "completed", r)
+        self.assertIn("hello-attachment", r["summary"])
+        expected_dir = os.path.join(self.ws, ".dsh-executor", "t-run-inp", "inputs")
+        self.assertTrue(os.path.isfile(os.path.join(expected_dir, "payload.txt")))
+        # workspace root must stay clean
+        self.assertFalse(os.path.exists(os.path.join(self.ws, "payload.txt")))
+
+
+class BridgeCoopAndAgentTest(unittest.TestCase):
+    """Bridge lock cooperation (.dsh-bridge.lock) and headless agent backend execution."""
+
+    def setUp(self):
+        self.ws = mkdtemp()
+        self.stub_dir = mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.ws, ignore_errors=True)
+        shutil.rmtree(self.stub_dir, ignore_errors=True)
+
+    def _write_stub(self, name, code):
+        path = os.path.join(self.stub_dir, name)
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(code)
+        return path
+
+    def test_bridge_lock_alive_supports_json_and_text_formats(self):
+        ex = Exchange(self.ws)
+        self.addCleanup(ex.cleanup)
+        lock = os.path.join(ex.root, ".dsh-bridge.lock")
+        self.assertFalse(we.bridge_lock_alive(ex.root))
+        with open(lock, "w", encoding="utf-8") as f:
+            json.dump({"pid": os.getpid(), "updated_at": we.now_iso()}, f)
+        self.assertTrue(we.bridge_lock_alive(ex.root))
+        # stale timestamp (> 120s)
+        with open(lock, "w", encoding="utf-8") as f:
+            json.dump({"pid": os.getpid(), "updated_at": "2020-01-01T00:00:00Z"}, f)
+        self.assertFalse(we.bridge_lock_alive(ex.root))
+        # plain text format "<pid> <iso>"
+        with open(lock, "w", encoding="utf-8") as f:
+            f.write(f"{os.getpid()} {we.now_iso()}\n")
+        self.assertTrue(we.bridge_lock_alive(ex.root))
+        # dead pid
+        self.assertFalse(we.bridge_lock_alive(ex.root, pid_alive=lambda _p: False))
+
+    def test_tick_defers_nl_and_delegate_tasks_when_bridge_lock_is_live(self):
+        ex = Exchange(self.ws)
+        self.addCleanup(ex.cleanup)
+        with open(os.path.join(ex.root, ".dsh-bridge.lock"), "w", encoding="utf-8") as f:
+            json.dump({"pid": os.getpid(), "updated_at": we.now_iso()}, f)
+        with open(os.path.join(self.ws, "a.txt"), "w", encoding="utf-8") as f:
+            f.write("hello\n")
+
+        ex.task("t-nl", "帮我梳理整个模块的架构并提出重构方案", claim_and_handle=False)
+        ex.task("t-del", "读取 a.txt 的 sha256", context={"delegate_to_dsh": True}, claim_and_handle=False)
+        ex.task("t-file", "读取 a.txt 的 sha256", claim_and_handle=False)
+
+        processed = ex.ex.tick()
+        self.assertEqual(processed, 1)
+        self.assertTrue(os.path.isdir(os.path.join(ex.root, "inbox", "t-nl")))
+        self.assertTrue(os.path.isdir(os.path.join(ex.root, "inbox", "t-del")))
+        self.assertEqual(ex.result("t-file")["status"], "completed")
+
+    def test_action_agent_custom_backend_runs_nl_task_with_inputs_and_sanitised_env(self):
+        stub = self._write_stub(
+            "fake_agent.py",
+            "import json, os, sys\n"
+            "prompt_file = sys.argv[1]\n"
+            "stdin_text = sys.stdin.read()\n"
+            "file_text = open(prompt_file, encoding='utf-8').read()\n"
+            "assert stdin_text == file_text\n"
+            "leaked = [k for k in os.environ if k.upper().startswith(('DSH_HUB_', 'DSH_AGENT', 'DSH_WORKER', 'DSH_EXCHANGE', 'DSH_TOKEN', 'DSH_CONTROLLER'))]\n"
+            "print('AGENT_OK')\n"
+            "print('LEAKED=' + ','.join(leaked))\n"
+            "print('KEEP_KEY=' + os.environ.get('TEST_LLM_KEY', ''))\n"
+            "print('INPUTS_DIR=' + os.environ.get('TASK_INPUTS_DIR', ''))\n"
+            "print('HAS_BOUNDARY=' + str('Role Boundary' in stdin_text))\n"
+            "print('HAS_ATTACH=' + str('brief.md' in stdin_text))\n"
+            "print('TOKEN=dsh' + 'a_secret1234567890abcd')\n",
+        )
+        cmd = f'"{we.python_exe()}" "{stub}" "{{prompt_file}}"'
+        ex = Exchange(self.ws, agent_backend="custom", agent_cmd=cmd, agent_timeout=60)
+        self.addCleanup(ex.cleanup)
+
+        saved = {}
+        injected = {
+            "DSH_HUB_URL": "https://hub.example.com",
+            "DSH_AGENT_TOKEN": "dsh" + "a_should_strip_123456",
+            "DSH_WORKER_DIR": "/tmp/w",
+            "DSH_EXCHANGE": "/tmp/ex",
+            "DSH_TOKEN_SECRET": "nope",
+            "DSH_CONTROLLER_TOKEN": "nope2",
+            "TEST_LLM_KEY": "llm-ok-123",
+        }
+        for k, v in injected.items():
+            saved[k] = os.environ.get(k)
+            os.environ[k] = v
+        try:
+            ex.task(
+                "t-agent-ok",
+                "请帮我审查这个模块的边界情况并给出修改建议",
+                title="代码审查",
+                duties={"role": "coder", "can": ["改代码"], "cannot": ["执行命令或脚本"]},
+                inputs=[{"name": "brief.md"}],
+                files={"brief.md": "# brief\n"},
+            )
+        finally:
+            for k, old in saved.items():
+                if old is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = old
+
+        r = ex.result("t-agent-ok")
+        self.assertEqual(r["status"], "completed", r)
+        self.assertEqual(r["executor"]["action"], "agent")
+        self.assertIn("AGENT_OK", r["summary"])
+        self.assertIn("LEAKED=\n", r["summary"] + "\n")
+        self.assertIn("KEEP_KEY=llm-ok-123", r["summary"])
+        self.assertIn("HAS_BOUNDARY=True", r["summary"])
+        self.assertIn("HAS_ATTACH=True", r["summary"])
+        self.assertNotIn("secret1234567890abcd", r["summary"])
+        self.assertIn("***[redacted]", r["summary"])
+        self.assertIn("AGENT_OK", ex.read_file("t-agent-ok", "summary.md"))
+
+    def test_action_agent_failure_classifies_error_and_saves_html(self):
+        stub = self._write_stub(
+            "fail_agent.py",
+            "import sys\n"
+            "sys.stderr.write('<!DOCTYPE html><html><title>520: Web server is returning an unknown error</title><body>Cloudflare</body></html>')\n"
+            "sys.exit(1)\n",
+        )
+        cmd = f'"{we.python_exe()}" "{stub}"'
+        ex = Exchange(self.ws, agent_backend="custom", agent_cmd=cmd, agent_timeout=60)
+        self.addCleanup(ex.cleanup)
+        ex.task("t-agent-fail", "请总结当前代码库的测试覆盖率")
+        r = ex.result("t-agent-fail", "failed")
+        self.assertEqual(r["status"], "failed")
+        self.assertEqual(r["error"]["code"], "AGENT_EXIT_CODE")
+        self.assertTrue(r["error"]["retryable"])
+        self.assertEqual(r["error"]["summary"], "模型网关 520（上游临时异常），可重试")
+        self.assertIn("Cloudflare", ex.read_file("t-agent-fail", "output.txt", "failed"))
+
+    def test_auto_backend_without_any_cli_fails_with_unsupported_task(self):
+        from unittest import mock
+        ex = Exchange(self.ws, agent_backend="auto")
+        self.addCleanup(ex.cleanup)
+        with mock.patch("shutil.which", return_value=None):
+            ex.task("t-no-cli", "帮我分析整个项目的瓶颈")
+        r = ex.result("t-no-cli", "failed")
+        self.assertEqual(r["error"]["code"], "UNSUPPORTED_TASK")
+
+    def test_dsh_headless_model_patch_extraction(self):
+        fake_home = mkdtemp()
+        self.addCleanup(shutil.rmtree, fake_home, True)
+        web_dir = os.path.join(fake_home, "profiles", "web")
+        os.makedirs(web_dir, exist_ok=True)
+        with open(os.path.join(web_dir, "cordis.patch.yml"), "w", encoding="utf-8") as f:
+            f.write(
+                "- id: ui-settings-general\n"
+                "  config:\n"
+                "    theme: dark\n\n"
+                "- id: llm-pi-ai\n"
+                "  name: '@deepseek-ai/dsh-llm-pi-ai'\n"
+                "  config:\n"
+                "    providers:\n"
+                "      demo:\n"
+                "        api: openai-completions\n\n"
+                "- id: agent-default-model\n"
+                "  config:\n"
+                "    model: deepseek-v4\n\n"
+                "- id: mcp-manager\n"
+                "  config:\n"
+                "    servers: {}\n"
+            )
+        patch_path = we.prepare_dsh_headless_patch(fake_home, dsh_profile="web")
+        self.assertIsNotNone(patch_path)
+        try:
+            with open(patch_path, encoding="utf-8") as f:
+                content = f.read()
+            self.assertIn("id: llm-pi-ai", content)
+            self.assertIn("id: agent-default-model", content)
+            self.assertNotIn("ui-settings-general", content)
+            self.assertNotIn("mcp-manager", content)
+        finally:
+            if patch_path and os.path.exists(patch_path):
+                os.remove(patch_path)
+
+        # When headless already configures llm-pi-ai, no temp patch is generated
+        hl_dir = os.path.join(fake_home, "profiles", "headless")
+        os.makedirs(hl_dir, exist_ok=True)
+        with open(os.path.join(hl_dir, "cordis.patch.yml"), "w", encoding="utf-8") as f:
+            f.write("- id: llm-pi-ai\n  config: {}\n")
+        self.assertIsNone(we.prepare_dsh_headless_patch(fake_home, dsh_profile="web"))

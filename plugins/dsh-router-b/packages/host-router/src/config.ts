@@ -123,12 +123,11 @@ export const DEFAULT_CREDENTIAL_REFS: readonly CredentialRefConfig[] = [
 /**
  * Default prompt-side context ceiling, in tokens.
  *
- * 256k, not the model's window: quality, not capacity, is the binding limit.
- * A session that has already spent 256k prompt tokens on its own history is
- * re-reading more than it is thinking, which is the observed way a worker
- * "forgets what it was doing" while still having room left in the window.
+ * 800k (~80% of a 1M model window): avoids cutting off long sessions too early
+ * while still refusing to pile more work onto a session approaching window
+ * saturation. Configurable via `contextLimitTokens`, or set `0` to disable.
  */
-export const DEFAULT_CONTEXT_LIMIT = 262_144
+export const DEFAULT_CONTEXT_LIMIT = 800_000
 
 /** Default age (in hours) after which an unstarted queued task is auto-cancelled. */
 export const DEFAULT_STALE_QUEUED_HOURS = 72
@@ -171,8 +170,8 @@ export interface RouterConfig {
    * longer a useful place to add work: it has lost the thread, and every extra
    * turn re-reads a transcript that is mostly history. Past it the router
    * refuses to attach — no new worker under a dispatcher that is over, no
-   * resume into a worker that is over — and tells the caller to finish in
-   * place. `0` disables the guard.
+   * resume into a worker that is over — and advises starting a new chat or
+   * compacting context first. `0` disables the guard.
    */
   readonly contextLimitTokens?: number
   /**

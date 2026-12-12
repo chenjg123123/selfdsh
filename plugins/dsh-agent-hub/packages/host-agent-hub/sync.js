@@ -24,6 +24,7 @@
  * @module host-agent-hub/sync
  */
 
+import { unlinkSync } from 'node:fs'
 import { access, appendFile, copyFile, mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { cleanErrorLine } from './error-format.js'
@@ -39,6 +40,54 @@ const TEXT_MAX = 20000
 const ORPHAN_MS = 10 * 60_000
 /** How many tasks' last 聊天对话 line are remembered (so a repeat is never announced twice). */
 const SAID_MAX = 300
+/** Internal exchange control/trail files excluded when scanning downloaded input attachments. */
+const EXCHANGE_INTERNAL_FILES = new Set([
+  'task.json',
+  'claim.json',
+  'ABORTED.json',
+  'RELEASED.json',
+  'progress.jsonl',
+  'session.jsonl',
+  '.executor-start.json',
+])
+
+function isExchangeInputFile(name) {
+  if (typeof name !== 'string' || name === '') return false
+  if (EXCHANGE_INTERNAL_FILES.has(name)) return false
+  if (name.startsWith('.') || name.endsWith('.') || name.endsWith('.tmp')) return false
+  return true
+}
+
+/**
+ * Append target workspace_path, git ref, and downloaded input attachment paths to a remote task's
+ * instruction so the local DSH worker can directly read/use delivered scripts and attachments.
+ */
+export function enrichRemoteInstruction(task, workDir, inputFiles = []) {
+  const base = String(task?.instruction ?? '')
+  const lines = []
+  const workspacePath = typeof task?.workspace_path === 'string' && task.workspace_path.trim() !== ''
+    ? task.workspace_path.trim()
+    : undefined
+  const ref = typeof task?.ref === 'string' && task.ref.trim() !== ''
+    ? task.ref.trim()
+    : undefined
+  const files = (Array.isArray(inputFiles) ? inputFiles : [])
+    .filter(isExchangeInputFile)
+    .sort()
+
+  if (workspacePath !== undefined) lines.push(`目标工作区路径：${workspacePath}`)
+  if (ref !== undefined) lines.push(`目标 Git Ref：${ref}`)
+  if (files.length > 0) {
+    lines.push('输入附件（已下载至本地任务目录）：')
+    for (const name of files) {
+      const fullPath = typeof workDir === 'string' && workDir.trim() !== '' ? join(workDir, name) : name
+      lines.push(`- ${name}: ${fullPath}`)
+    }
+  }
+  if (lines.length === 0) return base
+  const block = `[远端投递上下文]\n${lines.join('\n')}`
+  return base.trim() === '' ? block : `${base}\n\n${block}`
+}
 
 /** Hub task id of one local router row: deterministic, so a restart never registers it twice. */
 export function hubTaskId(profile, rowId) {
@@ -299,6 +348,7 @@ export function createSync(deps) {
     notices: true,
     watchAll: false,
     intervalMs: 10_000,
+    exchangeIntervalMs: 2_500,
     stepEveryMs: 30_000,
     backfillHours: 12,
     waitSeconds: 20,
@@ -331,7 +381,12 @@ export function createSync(deps) {
   let loaded = false
   let stopped = false
   let mirrorBusy = false
+  let claimBusy = false
   let hubClaimSupported = true
+  let exchangeTimer
+  let bridgeLockPath
+  let tmpSeq = 0
+  const pendingSleeps = new Set()
   const lastStep = new Map() // hub task id -> ms of the last step notice / step event sent
   let offlineSince
 
@@ -390,16 +445,58 @@ export function createSync(deps) {
 
   async function save() {
     await mkdir(dirname(deps.stateFile), { recursive: true })
-    const tmp = `${deps.stateFile}.tmp`
+    const tmp = `${deps.stateFile}.${++tmpSeq}.tmp`
     await writeFile(tmp, JSON.stringify(state), 'utf8')
     await rename(tmp, deps.stateFile)
   }
 
   async function writeAtomicJson(filePath, data) {
     await mkdir(dirname(filePath), { recursive: true })
-    const tmp = `${filePath}.tmp`
+    const tmp = `${filePath}.${++tmpSeq}.tmp`
     await writeFile(tmp, `${JSON.stringify(data, null, 2)}\n`, 'utf8')
     await rename(tmp, filePath)
+  }
+
+  async function writeBridgeLock(exDir) {
+    if (stopped) return
+    const lockPath = join(exDir, '.dsh-bridge.lock')
+    bridgeLockPath = lockPath
+    await writeAtomicJson(lockPath, {
+      pid: globalThis.process?.pid ?? 0,
+      profile,
+      updated_at: new Date(now()).toISOString(),
+      by: 'dsh-router',
+    })
+    if (stopped) removeBridgeLock()
+  }
+
+  function removeBridgeLock() {
+    const candidates = new Set()
+    if (typeof bridgeLockPath === 'string' && bridgeLockPath !== '') candidates.add(bridgeLockPath)
+    const exDir = resolveExchangeDir()
+    if (typeof exDir === 'string' && exDir.trim() !== '') candidates.add(join(exDir, '.dsh-bridge.lock'))
+    bridgeLockPath = undefined
+    for (const lockPath of candidates) {
+      try {
+        unlinkSync(lockPath)
+      } catch (error) {
+        if (error?.code !== 'ENOENT') {
+          logger.debug?.(`agent-hub sync: unlink ${lockPath}: ${error?.message ?? error}`)
+        }
+      }
+    }
+  }
+
+  async function listExchangeInputFiles(workDir) {
+    try {
+      const entries = await readdir(workDir, { withFileTypes: true })
+      return entries
+        .filter(ent => !ent.isDirectory() && isExchangeInputFile(ent.name))
+        .map(ent => ent.name)
+        .sort()
+    } catch {
+      return []
+    }
   }
 
   async function fileExists(filePath) {
@@ -465,74 +562,117 @@ export function createSync(deps) {
    * Also propagates `working/<id>/ABORTED.json` to `router.cancelTask`.
    */
   async function claimExchangeOnce() {
-    await load()
-    const exDir = resolveExchangeDir()
-    if (typeof exDir !== 'string' || exDir.trim() === '') return { claimed: 0, aborted: 0 }
-    const router = deps.router?.()
-    let claimed = 0
-    let aborted = 0
+    if (claimBusy) return { claimed: 0, aborted: 0, failed: 0, skipped: true }
+    claimBusy = true
+    try {
+      await load()
+      const exDir = resolveExchangeDir()
+      if (typeof exDir !== 'string' || exDir.trim() === '') return { claimed: 0, aborted: 0, failed: 0 }
+      const router = deps.router?.()
+      let claimed = 0
+      let aborted = 0
+      let failed = 0
 
-    // 1) Check ABORTED.json for active exchange-bridged tasks
-    for (const [rowId, rec] of Object.entries(state.remote)) {
-      if (rec?.via !== 'exchange' || rec.finished) continue
-      const workDir = rec.workDir ?? join(exDir, 'working', rec.hubTaskId)
-      if (await fileExists(join(workDir, 'ABORTED.json'))) {
-        try { await router?.cancelTask?.(rowId, '云端已取消') } catch (error) {
-          logger.warn(`agent-hub sync: cancelTask ${rowId}: ${error?.message ?? error}`)
-        }
-        rec.finished = true
-        aborted++
-      }
-    }
-
-    // 2) Scan inbox/ for tasks targeted at DSH
-    if (router !== undefined && typeof router.dispatchRemote === 'function') {
-      const inboxDir = join(exDir, 'inbox')
-      let names = []
-      try { names = (await readdir(inboxDir)).sort() } catch { names = [] }
-      for (const taskId of names) {
-        if (taskId.startsWith('.') || !TASK_ID_RE.test(taskId)) continue
-        const src = join(inboxDir, taskId)
-        const taskPath = join(src, 'task.json')
-        let task
-        try { task = JSON.parse(await readFile(taskPath, 'utf8')) } catch { continue }
-        if (!task || typeof task !== 'object') continue
-        const agent = typeof task.agent === 'string' ? task.agent : ''
-        const eligible = task.context?.delegate_to_dsh === true
-          || agent.startsWith('dsh-')
-          || agent.startsWith('dsh:')
-          || opts.claimAllExchange === true
-        if (!eligible) continue
-        const workingDir = join(exDir, 'working')
-        const dst = join(workingDir, taskId)
-        if (await fileExists(dst)) continue
+      // 0) Refresh live bridge lock when dispatchRemote is available so agent_client.py /
+      //    worker_executor.py know DSH is actively bridging this exchange directory.
+      if (router !== undefined && typeof router.dispatchRemote === 'function') {
         try {
-          await mkdir(workingDir, { recursive: true })
-          await rename(src, dst)
-        } catch { continue }
-        await writeAtomicJson(join(dst, 'claim.json'), {
-          pid: globalThis.process?.pid ?? 0,
-          claimed_at: new Date(now()).toISOString(),
-          by: 'dsh-router',
-        })
-        const dispatched = await router.dispatchRemote({
-          hubTaskId: taskId,
-          title: task.title,
-          instruction: task.instruction,
-          workspace: task.workspace,
-          partition: task.context?.partition ?? task.workspace,
-          priority: numericPriority(task.priority),
-        })
-        const rowId = typeof dispatched === 'string'
-          ? dispatched
-          : (dispatched?.id ?? dispatched?.rowId ?? dispatched?.taskId ?? taskId)
-        state.remote[rowId] = { hubTaskId: taskId, via: 'exchange', workDir: dst, session: 0 }
-        claimed++
+          await writeBridgeLock(exDir)
+        } catch (error) {
+          logger.warn(`agent-hub sync: write .dsh-bridge.lock: ${error?.message ?? error}`)
+        }
       }
-    }
 
-    if (claimed > 0 || aborted > 0) await save()
-    return { claimed, aborted }
+      // 1) Check ABORTED.json for active exchange-bridged tasks
+      for (const [rowId, rec] of Object.entries(state.remote)) {
+        if (rec?.via !== 'exchange' || rec.finished) continue
+        const workDir = rec.workDir ?? join(exDir, 'working', rec.hubTaskId)
+        if (await fileExists(join(workDir, 'ABORTED.json'))) {
+          try { await router?.cancelTask?.(rowId, '云端已取消') } catch (error) {
+            logger.warn(`agent-hub sync: cancelTask ${rowId}: ${error?.message ?? error}`)
+          }
+          rec.finished = true
+          aborted++
+        }
+      }
+
+      // 2) Scan inbox/ for tasks targeted at DSH
+      if (router !== undefined && typeof router.dispatchRemote === 'function') {
+        const inboxDir = join(exDir, 'inbox')
+        let names = []
+        try { names = (await readdir(inboxDir)).sort() } catch { names = [] }
+        for (const taskId of names) {
+          if (taskId.startsWith('.') || !TASK_ID_RE.test(taskId)) continue
+          const src = join(inboxDir, taskId)
+          const taskPath = join(src, 'task.json')
+          let task
+          try { task = JSON.parse(await readFile(taskPath, 'utf8')) } catch { continue }
+          if (!task || typeof task !== 'object') continue
+          const agent = typeof task.agent === 'string' ? task.agent : ''
+          const eligible = task.context?.delegate_to_dsh === true
+            || agent.startsWith('dsh-')
+            || agent.startsWith('dsh:')
+            || opts.claimAllExchange === true
+          if (!eligible) continue
+          const workingDir = join(exDir, 'working')
+          const dst = join(workingDir, taskId)
+          if (await fileExists(dst)) continue
+          try {
+            await mkdir(workingDir, { recursive: true })
+            await rename(src, dst)
+          } catch { continue }
+          await writeAtomicJson(join(dst, 'claim.json'), {
+            pid: globalThis.process?.pid ?? 0,
+            claimed_at: new Date(now()).toISOString(),
+            by: 'dsh-router',
+          })
+          const inputFiles = await listExchangeInputFiles(dst)
+          let dispatched
+          try {
+            dispatched = await router.dispatchRemote({
+              hubTaskId: taskId,
+              title: task.title,
+              instruction: enrichRemoteInstruction(task, dst, inputFiles),
+              workspace: task.workspace,
+              partition: task.context?.partition ?? task.workspace,
+              priority: numericPriority(task.priority),
+            })
+          } catch (error) {
+            const rawMessage = String(error?.message ?? error ?? '本地派发失败')
+            const cleanSummary = cleanErrorLine(error, rawMessage) || rawMessage
+            logger.warn(`agent-hub sync: dispatchRemote ${taskId} failed: ${rawMessage}`)
+            try {
+              await writeAtomicJson(join(exDir, 'failed', taskId, 'result.json'), {
+                task_id: taskId,
+                status: 'failed',
+                summary: cleanSummary.slice(0, 4000),
+                error: {
+                  code: 'DISPATCH_FAILED',
+                  message: rawMessage.slice(0, 1800),
+                  summary: cleanSummary,
+                  retryable: false,
+                },
+                completed_at: new Date(now()).toISOString(),
+              })
+            } catch (writeError) {
+              logger.warn(`agent-hub sync: write failed result for ${taskId}: ${writeError?.message ?? writeError}`)
+            }
+            failed++
+            continue
+          }
+          const rowId = typeof dispatched === 'string'
+            ? dispatched
+            : (dispatched?.id ?? dispatched?.rowId ?? dispatched?.taskId ?? taskId)
+          state.remote[rowId] = { hubTaskId: taskId, via: 'exchange', workDir: dst, session: 0 }
+          claimed++
+        }
+      }
+
+      if (claimed > 0 || aborted > 0) await save()
+      return { claimed, aborted, failed }
+    } finally {
+      claimBusy = false
+    }
   }
 
   /** Hub priority ('high' | 'normal' | 'low') -> router numeric priority. */
@@ -1111,7 +1251,31 @@ function numericPriority(value) {
 
   function sleep(ms) {
     if (ms <= 0 || stopped) return Promise.resolve()
-    return new Promise((resolve) => { const t = setTimeout(resolve, ms); t.unref?.() })
+    return new Promise((resolve) => {
+      const entry = {
+        timer: undefined,
+        resolve: () => {
+          pendingSleeps.delete(entry)
+          resolve()
+        },
+      }
+      entry.timer = setTimeout(entry.resolve, ms)
+      entry.timer.unref?.()
+      pendingSleeps.add(entry)
+    })
+  }
+
+  function stop() {
+    stopped = true
+    if (exchangeTimer !== undefined) {
+      clearInterval(exchangeTimer)
+      exchangeTimer = undefined
+    }
+    for (const entry of [...pendingSleeps]) {
+      clearTimeout(entry.timer)
+      entry.resolve()
+    }
+    removeBridgeLock()
   }
 
   return {
@@ -1124,13 +1288,30 @@ function numericPriority(value) {
     get state() { return state },
     /** Start background loops; returns a stop function. */
     start() {
+      if (exchangeTimer !== undefined) {
+        clearInterval(exchangeTimer)
+        exchangeTimer = undefined
+      }
       stopped = false
       notifyRoleChange()
       if (opts.mirror) void loop('mirror', mirrorOnce, () => opts.intervalMs)
       if (opts.notices) void loop('stream', () => streamOnce(), () => 0)
       if (opts.notices && opts.stallMinutes > 0) void loop('stall', stallOnce, () => opts.stallCheckMs)
       if (opts.reapCheckMs > 0) void loop('reap', reapOnce, () => opts.reapCheckMs)
-      return () => { stopped = true }
+      const exDir = resolveExchangeDir()
+      if (typeof exDir === 'string' && exDir.trim() !== '' && opts.exchangeIntervalMs > 0) {
+        const tick = () => {
+          if (stopped) return
+          void claimExchangeOnce().catch((error) => {
+            logger.warn(`agent-hub sync: claimExchange: ${error?.message ?? error}`)
+          })
+        }
+        if (!opts.mirror) tick()
+        exchangeTimer = setInterval(tick, opts.exchangeIntervalMs)
+        exchangeTimer.unref?.()
+      }
+      return stop
     },
+    stop,
   }
 }

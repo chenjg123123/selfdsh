@@ -28,12 +28,11 @@ export const DEFAULT_CREDENTIAL_REFS = [
 /**
  * Default prompt-side context ceiling, in tokens.
  *
- * 256k, not the model's window: quality, not capacity, is the binding limit.
- * A session that has already spent 256k prompt tokens on its own history is
- * re-reading more than it is thinking, which is the observed way a worker
- * "forgets what it was doing" while still having room left in the window.
+ * 800k (~80% of a 1M model window): avoids cutting off long sessions too early
+ * while still refusing to pile more work onto a session approaching window
+ * saturation. Configurable via `contextLimitTokens`, or set `0` to disable.
  */
-export const DEFAULT_CONTEXT_LIMIT = 262_144;
+export const DEFAULT_CONTEXT_LIMIT = 800_000;
 /** Default age (in hours) after which an unstarted queued task is auto-cancelled. */
 export const DEFAULT_STALE_QUEUED_HOURS = 72;
 /**

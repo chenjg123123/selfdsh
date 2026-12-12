@@ -479,3 +479,82 @@ test('ctx.hostRouter exposes ready, idempotent dispatchRemote, cancelTask (by ta
     h.cleanup()
   }
 })
+
+test('dispatchRemote matches partitions by exact name, case-insensitive name, root basename, then route fallback', async () => {
+  const h = harness()
+  const root = fakeAgent('root-match')
+  h.agents.set(root.id, root)
+  await apply(h.ctx, baseConfig({
+    boardDir: h.boardDir,
+    partitions: [
+      {
+        name: 'rca-ab-test',
+        root: 'E:/work/rca',
+        include: ['**'],
+        keywords: ['experiment'],
+        workers: 4,
+      },
+      {
+        name: 'DeepSeek-Harness',
+        root: 'E:/work/dsh-warroom',
+        include: ['**'],
+        keywords: ['router'],
+        workers: 4,
+      },
+      {
+        name: 'Front',
+        root: 'E:/work/ui-app',
+        include: ['**'],
+        keywords: ['react'],
+        workers: 4,
+      },
+    ],
+  }))
+  try {
+    const router = h.services.get('hostRouter')
+    await h.call('route_task')({ text: 'warmup', partition: 'Front' }, root)
+
+    // 1. Exact entry.name match beats root basename match
+    const rExact = await router.dispatchRemote({
+      hubTaskId: 'hub-match-1',
+      instruction: 'some generic task',
+      partition: 'rca',
+      workspace: 'Front',
+    })
+    assert.equal(rExact.partition, 'Front')
+
+    // 2. Case-insensitive entry.name match
+    const rCaseName = await router.dispatchRemote({
+      hubTaskId: 'hub-match-2',
+      instruction: 'some generic task',
+      workspace: 'deepseek-harness',
+    })
+    assert.equal(rCaseName.partition, 'DeepSeek-Harness')
+
+    // 3. Case-insensitive path.basename(entry.root) match via workspace
+    const rBasenameWorkspace = await router.dispatchRemote({
+      hubTaskId: 'hub-match-3',
+      instruction: 'investigate anomaly',
+      workspace: 'RCA',
+    })
+    assert.equal(rBasenameWorkspace.partition, 'rca-ab-test')
+
+    // 4. Case-insensitive path.basename(entry.root) match via partition
+    const rBasenamePartition = await router.dispatchRemote({
+      hubTaskId: 'hub-match-4',
+      instruction: 'update plugin config',
+      partition: 'DSH-Warroom',
+    })
+    assert.equal(rBasenamePartition.partition, 'DeepSeek-Harness')
+
+    // 5. Neither name nor basename matches -> falls back to route({ text })
+    const rFallback = await router.dispatchRemote({
+      hubTaskId: 'hub-match-5',
+      instruction: 'fix react button style',
+      workspace: 'unmatched-repo',
+    })
+    assert.equal(rFallback.partition, 'Front')
+  } finally {
+    h.cleanup()
+  }
+})

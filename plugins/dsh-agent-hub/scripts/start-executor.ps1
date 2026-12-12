@@ -29,11 +29,19 @@
 
 .PARAMETER Agent
   Which agents\<id>.json (default: DSH_AGENT, or the only one). Same choice as agent_client.py run.
+
+.PARAMETER AgentBackend
+  Headless natural-language agent backend (auto|dsh|claude|gemini|custom|off, default: auto).
+
+.PARAMETER AgentTimeout
+  Timeout in seconds for headless agent tasks (default: 600, max: 1800).
 #>
 param(
   [switch]$Stop,
   [double]$Interval = 1.5,
   [string]$Agent = $env:DSH_AGENT,
+  [string]$AgentBackend = 'auto',
+  [int]$AgentTimeout = 600,
   [string]$WorkerDir = (Join-Path $(if ($env:DSH_HOME) { $env:DSH_HOME } else { Join-Path $env:USERPROFILE '.dsh' }) 'worker'),
   [string]$Pythonw = $(if ($c = Get-Command pythonw.exe -ErrorAction SilentlyContinue) { $c.Source } elseif ($p = Get-Command python.exe -ErrorAction SilentlyContinue) { Join-Path (Split-Path $p.Source) 'pythonw.exe' } else { Join-Path $env:LOCALAPPDATA 'Programs\Python\Python311\pythonw.exe' }),
   [string]$Executor = (Join-Path $PSScriptRoot 'worker_executor.py')
@@ -76,7 +84,9 @@ foreach ($p in @($Pythonw, $Executor)) {
   if (-not (Test-Path -LiteralPath $p)) { throw "missing: $p" }
 }
 
-$cmdline = '"' + $Pythonw + '" "' + $Executor + '" --worker-dir "' + $WorkerDir + '"' + $agentArgs + ' --interval ' + $Interval.ToString([Globalization.CultureInfo]::InvariantCulture)
+$backendArg = if ($AgentBackend) { ' --agent-backend "' + $AgentBackend + '"' } else { '' }
+$timeoutArg = if ($AgentTimeout -gt 0) { ' --agent-timeout ' + $AgentTimeout } else { '' }
+$cmdline = '"' + $Pythonw + '" "' + $Executor + '" --worker-dir "' + $WorkerDir + '"' + $agentArgs + ' --interval ' + $Interval.ToString([Globalization.CultureInfo]::InvariantCulture) + $backendArg + $timeoutArg
 # Win32_Process.Create: the child inherits nothing from this shell and outlives it.
 $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
   CommandLine      = $cmdline

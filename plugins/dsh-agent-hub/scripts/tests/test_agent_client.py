@@ -1898,6 +1898,64 @@ class TestInboxStaleAndRunMode(TempCase):
             self.assertIn(f"运行中 (pid={os.getpid()})", out2.joined())
             self.assertNotIn("没有检测到存活的 worker_executor", out2.joined())
 
+    def test_bridge_lock_status_json_and_text_formats(self):
+        import time as _time
+        now_iso = _time.strftime("%Y-%m-%dT%H:%M:%SZ", _time.gmtime())
+        lock = self.path("ex-bridge", ".dsh-bridge.lock")
+        os.makedirs(os.path.dirname(lock), exist_ok=True)
+        # missing
+        self.assertFalse(ac.bridge_lock_status(lock)[0])
+        # JSON live
+        with open(lock, "w", encoding="utf-8") as f:
+            json.dump({"pid": os.getpid(), "updated_at": now_iso}, f)
+        alive, pid, detail = ac.bridge_lock_status(lock)
+        self.assertTrue(alive, detail)
+        self.assertEqual(pid, os.getpid())
+        # JSON stale (>120s)
+        with open(lock, "w", encoding="utf-8") as f:
+            json.dump({"pid": os.getpid(), "updated_at": "2020-01-01T00:00:00Z"}, f)
+        alive, pid, detail = ac.bridge_lock_status(lock, max_age=120)
+        self.assertFalse(alive)
+        self.assertIn("stale", detail)
+        # first-line text format "<pid> <iso>"
+        with open(lock, "w", encoding="utf-8") as f:
+            f.write(f"{os.getpid()} {now_iso}\n")
+        alive, pid, _detail = ac.bridge_lock_status(lock)
+        self.assertTrue(alive)
+        self.assertEqual(pid, os.getpid())
+        # dead PID
+        alive, _pid, detail = ac.bridge_lock_status(lock, pid_alive=lambda _p: False)
+        self.assertFalse(alive)
+        self.assertIn("not running", detail)
+
+    def test_stale_inbox_and_doctor_and_run_mode_honour_bridge_lock(self):
+        import time as _time
+        now = _time.time()
+        now_iso = _time.strftime("%Y-%m-%dT%H:%M:%SZ", _time.gmtime(now))
+        hub = FakeHub()
+        br = ac.Bridge(hub, self.ex, 2, log=self.logs, node="mydesk",
+                       inbox_stale_seconds=120, wall_clock=lambda: now)
+        self._put_inbox("t-bridge-wait", 300, base_now=now)
+        with open(os.path.join(self.ex, ".dsh-bridge.lock"), "w", encoding="utf-8") as f:
+            json.dump({"pid": os.getpid(), "updated_at": now_iso}, f)
+        br.heartbeat("idle")
+        self.assertEqual(hub.of("release"), [])
+        self.assertTrue(os.path.isdir(os.path.join(self.ex, "inbox", "t-bridge-wait")))
+
+        # doctor & check_run_mode recognize live .dsh-bridge.lock
+        home, wd = self._setup_agent("dsh-bridge-test", platform="custom", role="worker")
+        env = {"DSH_HOME": home}
+        a = ac.build_parser().parse_args(["doctor", "--offline"])
+        dotenv, agent, src, wm, st = ac._resolve(a, "doctor", wd, env)
+        os.makedirs(st["exchange"], exist_ok=True)
+        with open(os.path.join(st["exchange"], ".dsh-bridge.lock"), "w", encoding="utf-8") as f:
+            json.dump({"pid": os.getpid(), "updated_at": now_iso}, f)
+        out = Logs()
+        self.assertEqual(ac.cmd_doctor(wd, env, dotenv, agent, src, wm, st, a, out=out), 0)
+        self.assertIn("DSH bridge 运行中", out.joined())
+        self.assertNotIn("没有检测到存活的 worker_executor", out.joined())
+        self.assertIsNone(ac.check_run_mode(st, st["exchange"]))
+
 
 class TestClientVersionCompat(TempCase):
     """P1-4: CLIENT_VERSION 2.2.0 and min_client_version / features checks in check / doctor / heartbeat."""

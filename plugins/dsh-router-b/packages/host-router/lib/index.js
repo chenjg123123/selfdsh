@@ -40,7 +40,7 @@
  */
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { DEFAULT_CONTEXT_LIMIT, DEFAULT_CREDENTIAL_REFS, PartitionConfigError, QUICK_PARTITION, normalisePartitions, normaliseStaleQueuedHours, partitionBrief, quickPartition, resolveRoute, resolveRouteSmart, } from "./config.js";
 import { formatTokens, pressureTokensOf } from "./context.js";
 import { parseWorkerReport } from "./report.js";
@@ -2414,7 +2414,7 @@ export async function apply(ctx, config) {
                 ? undefined
                 : await attachRefusal(exec.agent.session.id, 'This session');
             if (refused !== undefined) {
-                throw new Error(`${refused} Finish the work yourself instead of delegating it.`);
+                throw new Error(`${refused} 请新建对话或先 compact 压缩上下文后再派单（或在配置中调高 contextLimitTokens）。`);
             }
             const badOrder = dependencyError(args.depends_on, board.list());
             if (badOrder !== undefined)
@@ -3923,10 +3923,20 @@ export async function apply(ctx, config) {
             if (existing !== undefined) {
                 return { taskId: existing.id, partition: existing.partition, state: existing.state, existing: true };
             }
-            const named = [input.partition, input.workspace]
+            const candidates = [input.partition, input.workspace]
                 .filter((value) => typeof value === 'string' && value.trim() !== '')
-                .map(value => partitions.find(entry => entry.name === value.trim()))
-                .find((entry) => entry !== undefined);
+                .map(value => value.trim());
+            const matchCandidate = (predicate) => {
+                for (const candidate of candidates) {
+                    const hit = partitions.find(entry => predicate(entry, candidate));
+                    if (hit !== undefined)
+                        return hit;
+                }
+                return undefined;
+            };
+            const named = matchCandidate((entry, candidate) => entry.name === candidate)
+                ?? matchCandidate((entry, candidate) => entry.name.toLowerCase() === candidate.toLowerCase())
+                ?? matchCandidate((entry, candidate) => basename(entry.root).toLowerCase() === candidate.toLowerCase());
             const decision = named !== undefined
                 ? { partition: named, reason: 'explicit', because: [`remote hub task ${input.hubTaskId} named "${named.name}"`] }
                 : await route({ text: input.instruction });

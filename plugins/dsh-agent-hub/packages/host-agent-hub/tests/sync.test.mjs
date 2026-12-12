@@ -3,12 +3,12 @@
  * catch-up, and hub events turned into 聊天对话 lines.
  */
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { HubError } from '../hub-client.js'
-import { createSync, hubTaskId, isMine, isOffline, lineOf, noticeOf, resultLineOf, sessionEntriesOf, stageOf } from '../sync.js'
+import { createSync, enrichRemoteInstruction, hubTaskId, isMine, isOffline, lineOf, noticeOf, resultLineOf, sessionEntriesOf, stageOf } from '../sync.js'
 import { fakeLogger } from './helpers.mjs'
 
 const offline = () => new HubError(503, 'hub-unreachable', 'hub unreachable')
@@ -795,4 +795,235 @@ test('P3: resultLineOf cleans Cloudflare HTML errors; streamOnce aggregates >=3 
   assert.equal(s.notices[0], '「完成项」（w1） 完成：全部就绪（全文：task_get t_done）')
   assert.match(s.notices[1], /^进展汇总（3 项）：/)
   assert.ok(s.notices[1].includes('任务一') && s.notices[1].includes('任务二') && s.notices[1].includes('任务三'))
+})
+
+test('exchange bridge: .dsh-bridge.lock is created, refreshed on each claimExchangeOnce, and removed on stop()', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-lock-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const exDir = join(dir, 'exchange')
+  const lockPath = join(exDir, '.dsh-bridge.lock')
+  let clock = Date.parse('2026-12-12T04:00:00Z')
+  let hasDispatch = false
+  const router = {
+    snapshot: async () => ({ tasks: [] }),
+  }
+  const sync = createSync({
+    client: fakeClient(),
+    logger: fakeLogger(),
+    profile: 'desktop',
+    stateFile: join(dir, 'sync-desktop.json'),
+    router: () => (hasDispatch ? { ...router, dispatchRemote: async () => ({ id: 'r1' }) } : router),
+    now: () => clock,
+    options: { exchangeDir: exDir, mirror: false, notices: false, reapCheckMs: 0, exchangeIntervalMs: 60_000 },
+  })
+
+  // Without dispatchRemote, lock is not written
+  await sync.claimExchangeOnce()
+  await assert.rejects(access(lockPath), { code: 'ENOENT' })
+
+  // With dispatchRemote, lock is created atomically
+  hasDispatch = true
+  await sync.claimExchangeOnce()
+  const lock1 = JSON.parse(await readFile(lockPath, 'utf8'))
+  assert.equal(lock1.pid, process.pid)
+  assert.equal(lock1.profile, 'desktop')
+  assert.equal(lock1.updated_at, '2026-12-12T04:00:00.000Z')
+  assert.equal(lock1.by, 'dsh-router')
+
+  // Subsequent call refreshes updated_at
+  clock += 5_000
+  await sync.claimExchangeOnce()
+  const lock2 = JSON.parse(await readFile(lockPath, 'utf8'))
+  assert.equal(lock2.updated_at, '2026-12-12T04:00:05.000Z')
+
+  // stop() removes lock and ignores ENOENT on repeated calls
+  const stop = sync.start()
+  stop()
+  await assert.rejects(access(lockPath), { code: 'ENOENT' })
+  assert.doesNotThrow(() => stop())
+})
+
+test('exchange bridge: enrichRemoteInstruction forwards workspace_path, ref, and non-internal input attachment paths', async (t) => {
+  // Pure helper behavior: unchanged when no extra context or input files
+  assert.equal(enrichRemoteInstruction({ instruction: '只做分析' }, '/tmp/w', ['task.json', 'claim.json', '.hidden', 'a.tmp']), '只做分析')
+
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-inputs-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const exDir = join(dir, 'exchange')
+  const taskDir = join(exDir, 'inbox', 'task_attach_1')
+  await mkdir(taskDir, { recursive: true })
+  await writeFile(join(taskDir, 'task.json'), JSON.stringify({
+    task_id: 'task_attach_1',
+    agent: 'dsh-mydesk',
+    title: '执行脚本并打补丁',
+    instruction: '请应用补丁并执行推送脚本',
+    workspace: 'dsh-warroom',
+    workspace_path: 'E:\\PythonProject\\dsh-warroom',
+    ref: 'feat/bridge-fix',
+  }))
+  await writeFile(join(taskDir, 'push.ps1'), 'Write-Host "ok"\n')
+  await writeFile(join(taskDir, 'changes.patch'), 'diff --git a/a b/a\n')
+  await writeFile(join(taskDir, '.executor-start.json'), '{}')
+  await writeFile(join(taskDir, '.dotfile'), 'ignored')
+  await writeFile(join(taskDir, 'draft.tmp'), 'ignored')
+  await writeFile(join(taskDir, 'progress.jsonl'), '')
+  await writeFile(join(taskDir, 'session.jsonl'), '')
+
+  const dispatched = []
+  const router = {
+    snapshot: async () => ({ tasks: [] }),
+    dispatchRemote: async (spec) => {
+      dispatched.push(spec)
+      return { id: 'row_attach_1' }
+    },
+  }
+  const sync = createSync({
+    client: fakeClient(),
+    logger: fakeLogger(),
+    profile: 'desktop',
+    stateFile: join(dir, 'sync-desktop.json'),
+    router: () => router,
+    now: () => Date.parse('2026-12-12T04:10:00Z'),
+    options: { exchangeDir: exDir },
+  })
+
+  const res = await sync.claimExchangeOnce()
+  assert.equal(res.claimed, 1)
+  assert.equal(dispatched.length, 1)
+  const workDir = join(exDir, 'working', 'task_attach_1')
+  const inst = dispatched[0].instruction
+  assert.ok(inst.startsWith('请应用补丁并执行推送脚本\n\n'))
+  assert.ok(inst.includes('E:\\PythonProject\\dsh-warroom'))
+  assert.ok(inst.includes('feat/bridge-fix'))
+  assert.ok(inst.includes(`- changes.patch: ${join(workDir, 'changes.patch')}`))
+  assert.ok(inst.includes(`- push.ps1: ${join(workDir, 'push.ps1')}`))
+  for (const excluded of ['task.json', 'claim.json', '.executor-start.json', '.dotfile', 'draft.tmp', 'progress.jsonl', 'session.jsonl']) {
+    assert.ok(!inst.includes(excluded), `internal/temp file ${excluded} must not appear in instruction`)
+  }
+})
+
+test('exchange bridge: dispatchRemote error writes failed/<taskId>/result.json and does not block subsequent tasks', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-dispatch-err-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const exDir = join(dir, 'exchange')
+  await mkdir(join(exDir, 'inbox', 'task_1_fail'), { recursive: true })
+  await mkdir(join(exDir, 'inbox', 'task_2_ok'), { recursive: true })
+  await writeFile(join(exDir, 'inbox', 'task_1_fail', 'task.json'), JSON.stringify({
+    task_id: 'task_1_fail',
+    agent: 'dsh-mydesk',
+    title: '坏分区任务',
+    instruction: '跑一下',
+    workspace: 'disabled-part',
+  }))
+  await writeFile(join(exDir, 'inbox', 'task_2_ok', 'task.json'), JSON.stringify({
+    task_id: 'task_2_ok',
+    agent: 'dsh-mydesk',
+    title: '好分区任务',
+    instruction: '正常执行',
+    workspace: 'warroom',
+  }))
+
+  const logger = fakeLogger()
+  const dispatched = []
+  const router = {
+    snapshot: async () => ({ tasks: [] }),
+    dispatchRemote: async (spec) => {
+      if (spec.hubTaskId === 'task_1_fail') {
+        throw new Error('partition "disabled-part" is disabled')
+      }
+      dispatched.push(spec)
+      return { id: 'row_ok_2' }
+    },
+  }
+  const sync = createSync({
+    client: fakeClient(),
+    logger,
+    profile: 'desktop',
+    stateFile: join(dir, 'sync-desktop.json'),
+    router: () => router,
+    now: () => Date.parse('2026-12-12T04:20:00Z'),
+    options: { exchangeDir: exDir },
+  })
+
+  const res = await sync.claimExchangeOnce()
+  assert.equal(res.claimed, 1)
+  assert.equal(res.failed, 1)
+  assert.deepEqual(dispatched.map(d => d.hubTaskId), ['task_2_ok'])
+  assert.equal(Object.values(sync.state.remote).some(r => r.hubTaskId === 'task_1_fail'), false)
+  assert.equal(sync.state.remote.row_ok_2?.hubTaskId, 'task_2_ok')
+
+  const failedDoc = JSON.parse(await readFile(join(exDir, 'failed', 'task_1_fail', 'result.json'), 'utf8'))
+  assert.equal(failedDoc.task_id, 'task_1_fail')
+  assert.equal(failedDoc.status, 'failed')
+  assert.equal(failedDoc.summary, 'partition "disabled-part" is disabled')
+  assert.equal(failedDoc.error.code, 'DISPATCH_FAILED')
+  assert.equal(failedDoc.error.message, 'partition "disabled-part" is disabled')
+  assert.equal(failedDoc.error.summary, 'partition "disabled-part" is disabled')
+  assert.equal(failedDoc.error.retryable, false)
+  assert.equal(failedDoc.completed_at, '2026-12-12T04:20:00.000Z')
+  assert.ok(logger.lines.some(l => l.startsWith('warn ') && l.includes('task_1_fail')))
+})
+
+test('exchange bridge: exchangeIntervalMs polls quickly with claimBusy mutex and stop() cleans timer & lock', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-ex-poll-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const exDir = join(dir, 'exchange')
+  await mkdir(join(exDir, 'inbox', 'task_fast_1'), { recursive: true })
+  await writeFile(join(exDir, 'inbox', 'task_fast_1', 'task.json'), JSON.stringify({
+    task_id: 'task_fast_1',
+    agent: 'dsh-mydesk',
+    title: '快速接管',
+    instruction: '快跑',
+  }))
+
+  let inFlight = 0
+  let maxInFlight = 0
+  const dispatched = []
+  let resolveDone
+  const claimedDone = new Promise((r) => { resolveDone = r })
+
+  const router = {
+    snapshot: async () => ({ tasks: [] }),
+    dispatchRemote: async (spec) => {
+      inFlight++
+      maxInFlight = Math.max(maxInFlight, inFlight)
+      await new Promise(r => setTimeout(r, 30))
+      dispatched.push(spec.hubTaskId)
+      inFlight--
+      resolveDone()
+      return { id: 'row_fast_1' }
+    },
+  }
+  const sync = createSync({
+    client: fakeClient(),
+    logger: fakeLogger(),
+    profile: 'desktop',
+    stateFile: join(dir, 'sync-desktop.json'),
+    router: () => router,
+    options: { exchangeDir: exDir, exchangeIntervalMs: 25, mirror: false, notices: false, reapCheckMs: 0 },
+  })
+
+  const stop = sync.start()
+  try {
+    // Concurrent manual call while timer tick is running must be skipped by claimBusy
+    const skipped = await sync.claimExchangeOnce()
+    assert.equal(skipped.skipped, true)
+    await claimedDone
+    // Wait for the in-flight claimExchangeOnce() to finish saving state
+    for (let i = 0; i < 40; i++) {
+      try {
+        await access(join(dir, 'sync-desktop.json'))
+        break
+      } catch {
+        await new Promise(r => setTimeout(r, 10))
+      }
+    }
+    assert.deepEqual(dispatched, ['task_fast_1'])
+    assert.equal(maxInFlight, 1)
+    assert.equal(sync.state.remote.row_fast_1?.hubTaskId, 'task_fast_1')
+    await access(join(exDir, '.dsh-bridge.lock'))
+  } finally {
+    stop()
+  }
+  await assert.rejects(access(join(exDir, '.dsh-bridge.lock')), { code: 'ENOENT' })
 })
